@@ -96,8 +96,7 @@ def build_resource(settings: Settings) -> Resource:
 class RootTraceEntry:
     native_trace_id: str
     span_name: str
-    support_trace_id: str | None
-    eval_case_id: str | None
+    turn_index: int | None
 
 
 class RootTraceIndex(SpanProcessor):
@@ -113,14 +112,11 @@ class RootTraceIndex(SpanProcessor):
     def on_end(self, span: ReadableSpan) -> None:
         if span.parent is not None or span.context is None:
             return
-        attributes = span.attributes or {}
-        support_trace_id = attributes.get(Attr.TRACE_ID)
-        case_id = attributes.get(Attr.EVAL_CASE_ID)
+        turn_index = (span.attributes or {}).get(Attr.TURN_INDEX)
         entry = RootTraceEntry(
             native_trace_id=trace.format_trace_id(span.context.trace_id),
             span_name=span.name,
-            support_trace_id=support_trace_id if isinstance(support_trace_id, str) else None,
-            eval_case_id=case_id if isinstance(case_id, str) else None,
+            turn_index=turn_index if isinstance(turn_index, int) else None,
         )
         with self._lock:
             self._entries.append(entry)

@@ -1,7 +1,8 @@
-"""Phase 0 live smoke test for Gemini through the OpenAI Agents SDK.
+"""Live smoke tests for Gemini through the OpenAI Agents SDK.
 
-Requires GEMINI_API_KEY, AGENT_MODEL, and EMBEDDING_MODEL. Skipped when GEMINI_API_KEY
-is absent and excluded from PR CI (``-m "not live_llm"``).
+Requires GEMINI_API_KEY and AGENT_MODEL. Skipped when GEMINI_API_KEY is absent and excluded
+from PR CI (``-m "not live_llm"``). Also checks that Gemini accepts the Supervisor's
+structured-output schema and a governed tool's model-facing schema.
 """
 
 import secrets
@@ -10,12 +11,11 @@ import pytest
 from agents import Agent, Runner, ToolCallItem, function_tool
 from pydantic import BaseModel
 
-from support_ops.agents.model_provider import (
-    build_chat_model,
-    configure_agents_sdk,
-    create_embeddings,
-)
+from support_ops.agents.contracts import NextStep, SupervisorDecision
+from support_ops.agents.model_provider import build_chat_model, configure_agents_sdk
+from support_ops.agents.tool_adapter import build_function_tool
 from support_ops.config import Settings, get_settings
+from support_ops.tools.catalog import build_tool_registry
 
 pytestmark = [
     pytest.mark.live_llm,
@@ -31,16 +31,8 @@ class CityFact(BaseModel):
 @pytest.fixture(scope="module")
 def live_settings() -> Settings:
     settings = get_settings()
-    missing = [
-        name
-        for name, value in (
-            ("AGENT_MODEL", settings.agent_model),
-            ("EMBEDDING_MODEL", settings.embedding_model),
-        )
-        if not value
-    ]
-    if missing:
-        pytest.fail(f"Live Gemini smoke tests require: {', '.join(missing)}", pytrace=False)
+    if not settings.agent_model:
+        pytest.fail("Live Gemini smoke tests require AGENT_MODEL", pytrace=False)
     configure_agents_sdk()
     return settings
 
@@ -109,14 +101,43 @@ async def test_function_tool_call(live_settings: Settings) -> None:
 
 
 @pytest.mark.asyncio
-async def test_embedding_request(live_settings: Settings) -> None:
-    vectors = await create_embeddings(
-        live_settings, ["Damaged items reported within 30 days are eligible for a refund."]
+async def test_supervisor_decision_schema(live_settings: Settings) -> None:
+    agent = Agent(
+        name="smoke_supervisor",
+        instructions=(
+            "You route customer-support turns. The customer has not been authenticated, so "
+            "route to customer_order with a task brief to look them up by email."
+        ),
+        model=build_chat_model(live_settings),
+        output_type=SupervisorDecision,
     )
 
-    assert len(vectors) == 1
-    vector = vectors[0]
-    assert vector
-    assert all(isinstance(value, float) for value in vector)
-    # Observation only; the production embedding dimension is decided in Phase 4.
-    print(f"embedding_model={live_settings.embedding_model} dimension={len(vector)}")
+    result = await Runner.run(agent, "Customer: Hi, my email is jane@example.com.")
+
+    decision = result.final_output_as(SupervisorDecision, raise_if_incorrect_type=True)
+    assert decision.next_step is NextStep.CUSTOMER_ORDER
+    assert decision.user_confirmed_action is False
+
+
+@pytest.mark.asyncio
+async def test_governed_tool_schema_is_accepted(live_settings: Settings) -> None:
+    spec = build_tool_registry().spec("get_order_details")
+    assert spec is not None
+    seen: list[str] = []
+
+    async def invoker(name: str, raw_arguments: str) -> str:
+        seen.append(raw_arguments)
+        return '{"order_id": "#W0000001", "status": "pending"}'
+
+    agent = Agent(
+        name="smoke_governed_tool",
+        instructions="Look up the order the user mentions, then report its status in one word.",
+        model=build_chat_model(live_settings),
+        tools=[build_function_tool(spec, invoker)],
+    )
+
+    result = await Runner.run(agent, "What is the status of order #W0000001?")
+
+    assert seen
+    assert "#W0000001" in seen[0]
+    assert "pending" in str(result.final_output).lower()

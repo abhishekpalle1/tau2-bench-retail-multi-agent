@@ -1204,3 +1204,62 @@ tool assignments, guard order and reason strings, budgets, and timeouts are unch
 - Validation: guard tests 9 passed; the four real live files with a dummy key and no opt-in were
   15 skipped; ruff and `mypy` on the new files clean. No Gemini calls, database operations or
   full suites were run.
+
+## Refactor: native τ²-bench retail, Supervisor + 4 specialists (branch `refactor/tau2-retail`)
+
+- Scope: replaces the legacy Triage/Order/Policy/Resolution/Action pipeline, the synthetic
+  PostgreSQL/pgvector database, fake providers, RAG, API/UI, evaluation harness and quality gates
+  with a τ²-bench v2.0.0 `HalfDuplexAgent` (`support_ops`) for the native retail domain. The
+  architecture, repository rules and README were rewritten first; `docs/architecture.md` is the
+  new source of truth.
+- Agents (OpenAI Agents SDK + Gemini via `model_provider.py`): Supervisor (no tools, structured
+  `SupervisorDecision`), Customer & Order (4 lookups), Catalog & Pricing (`list_all_product_types`,
+  `get_product_details`, `get_item_details`, `calculate`), Order Fulfillment (the 7 MUTATE tools),
+  Policy & Escalation (`search_policy` over a local `policy.md` section index,
+  `transfer_to_human_agents`). Python orchestrates: ≤ 6 Supervisor steps per user turn, ≤ 4 tool
+  calls per specialist activation, fixed fallback and transfer replies.
+- No private `RetailDB`: every admitted environment tool call is emitted as a τ² `ToolCall` and
+  runs against τ²'s own scored database. `Tau2RetailContext` holds tool schemas and episode state
+  (verified user, inspected orders, known payment methods, confirmation gate, escalation).
+- `ToolRegistry.admit` / `complete` guards: per-agent allowlists; strict Pydantic arguments (no
+  echo of rejected values); budget; identity required, captured from a successful lookup and then
+  locked; user IDs, orders and payment methods must belong to the verified customer; an order must
+  be inspected before it is changed; transfer sets `escalated`.
+- Confirmation gate: a MUTATE call is staged and code renders the exact action summary. It
+  executes only in a later user turn that the deterministic parser reads as affirmative **and**
+  with the Supervisor's `user_confirmed_action=true` (the flag can only block). Each approval is
+  single-use and fingerprint-bound; a declined or stale approval is cleared.
+- Launcher: `python -m support_ops.tau2 run ...` registers the agent, defaults `--agent
+  support_ops`, fills `--agent-llm` from `AGENT_MODEL` and `--user-llm` from `USER_SIM_MODEL`, and
+  wraps τ²'s CLI in a tracing session. It sets stdout/stderr to `errors="replace"` because τ²'s
+  help text contains `τ`, which crashed `--help` on a cp1252 Windows console.
+- Data: `data/tau2/domains/retail/` (db, tasks, split, `policy.md`) plus `NOTICE`; `TAU2_DATA_DIR`
+  defaults to `data/`.
+- Observability: kept the private tracer provider, redaction and model hooks. New span tree
+  `tau2.turn` → `agent.*` → `llm.*` / `tool.*` → `policy.search`; events `support.mutation_staged`
+  and `support.fallback_reply`; the unused `support.agent_model` attribute was removed.
+  `docs/observability.md` was rewritten.
+- Adapter fix found by tests: a reply event could be emitted before the turn future completed, so
+  the next user message hit the "tool result expected" check. The adapter now waits on the turn
+  future for non-tool-call events.
+- Runners and CI: Makefile, `tasks.ps1` and `ci.yml` no longer use Postgres; they add a `tau2-run`
+  target, `observability-smoke` only checks Phoenix reachability, and CI requires tau2-bench to be
+  importable before `make test`. `release-eval.yml`, Alembic, legacy packages, data and tests were
+  deleted.
+- Tests: allowlists, registry guards, confirmation gate and parser, policy index, function-tool
+  schemas, orchestrator loop (scripted runtime), adapter protocol, CLI argument preparation and an
+  offline integration test. That test runs task 0 (exchange) and task 69 (cancel) through
+  `SupportOpsAgent` against a real τ² `Environment` and checks that the final `get_db_hash()`
+  equals a reference replay of the task's `evaluation_criteria.actions`. It also checks that a
+  declined cancel never executes.
+- Verification (`.venv` equivalents of `tasks.ps1 check`): `ruff check .` and `ruff format
+  --check .` clean (59 files); `python -m mypy src` (strict) clean (32 files); `pytest -m "not
+  live_llm"` 128 passed / 3 skipped (tau2 not installed in `.venv`). With tau2-bench v2.0.0 on
+  `PYTHONPATH` (a local source checkout plus stubs for its uninstallable optional dependencies):
+  139 passed, including the offline DB-hash test. `python -m support_ops.tau2 run --help` exits 0
+  and lists `support_ops` as an `--agent` choice. No Gemini calls were made.
+- Open items (network-blocked on this machine): `uv.lock` was not regenerated because
+  files.pythonhosted.org fails the TLS handshake, so `tasks.ps1 check` and CI (`uv run --locked` /
+  `uv sync --locked`) fail until `uv lock` runs with PyPI access. That run will also confirm
+  whether τ²'s `litellm` pins conflict with our `openai` / `openai-agents` pins. No live τ² run was
+  executed.

@@ -4,11 +4,18 @@ Fail-closed guard for paid Gemini tests: ``live_llm`` tests run only when ``RUN_
 Having ``GEMINI_API_KEY`` configured (for example in ``.env``) is never enough, and selecting
 ``-m live_llm`` does not bypass the guard. ``tasks.ps1 test-live`` and ``make test-live`` set
 the variable for their pytest process only.
+
+``TAU2_DATA_DIR`` defaults to the vendored ``data/`` before any test imports τ², which
+resolves its data paths at import time.
 """
 
 import os
 
 import pytest
+
+from support_ops.tau2.data import ensure_data_dir
+
+ensure_data_dir()
 
 LIVE_OPT_IN_ENV = "RUN_LIVE_LLM"
 LIVE_SKIP_REASON = (

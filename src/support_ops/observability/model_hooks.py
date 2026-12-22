@@ -1,6 +1,6 @@
 """Manual model-call spans through the Agents SDK ``RunHooks`` contract.
 
-SDK tracing stays disabled. ``on_llm_start`` opens a detached ``llm.<stage>`` CLIENT span
+SDK tracing stays disabled. ``on_llm_start`` opens a detached ``llm.<agent>`` CLIENT span
 under the current agent span; ``on_llm_end`` closes it with token counts. The SDK skips
 ``on_llm_end`` when the model request raises, so ``ModelTelemetry.observe`` closes any span
 left open as ERROR with only a sanitized exception class. Prompts, instructions, input
@@ -22,7 +22,6 @@ from support_ops.observability.attributes import (
     SpanKindLabel,
     llm_span_name,
 )
-from support_ops.observability.records import AGENT_STAGES
 from support_ops.observability.redaction import safe_error_type
 from support_ops.observability.tracing import (
     Span,
@@ -40,7 +39,7 @@ LLM_CALL_INCOMPLETE: Final = "llm_call_incomplete"
 
 
 class ModelCallHooks(RunHooks[Any]):
-    """Per-stage hooks; one ``Runner.run`` issues model requests sequentially."""
+    """Per-activation hooks; one ``Runner.run`` issues model requests sequentially."""
 
     def __init__(self, *, agent: AgentName, model_name: str) -> None:
         self._agent = agent
@@ -58,12 +57,10 @@ class ModelCallHooks(RunHooks[Any]):
         try:
             self.close_open(LLM_CALL_INCOMPLETE)
             self.requests_started += 1
-            stage = AGENT_STAGES[self._agent]
             self._open = start_detached_span(
-                llm_span_name(stage),
+                llm_span_name(self._agent.value),
                 SpanKindLabel.LLM,
                 {
-                    Attr.STAGE: stage,
                     Attr.AGENT: self._agent.value,
                     Attr.LLM_PROVIDER: LLM_PROVIDER_NAME,
                     Attr.LLM_MODEL_NAME: self._model_name or None,
@@ -111,7 +108,7 @@ class ModelCallHooks(RunHooks[Any]):
 
 @dataclass(frozen=True, slots=True)
 class ModelTelemetry:
-    """Factory for per-stage model-call hooks; inert unless tracing is active."""
+    """Factory for per-activation model-call hooks; inert unless tracing is active."""
 
     model_name: str
 

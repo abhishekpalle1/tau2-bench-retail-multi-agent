@@ -15,29 +15,18 @@ class SpanKindLabel(StrEnum):
     LLM = "LLM"
     TOOL = "TOOL"
     RETRIEVER = "RETRIEVER"
-    EMBEDDING = "EMBEDDING"
 
 
 class SpanName(StrEnum):
     """Fixed span names. Agent, LLM and tool spans add a closed suffix (see helpers)."""
 
-    CUSTOMER_OPERATION = "customer_operation"
-    ORDER_POLICY_PARALLEL = "order_policy_parallel"
-    ESCALATION = "orchestration.escalation"
-    ACTION_STATUS_CHECK = "orchestration.action_status_check"
-    RAG_POLICY_SEARCH = "rag.policy_search"
-    RAG_EMBED_QUERY = "rag.embed_query"
-    RAG_SECTION_LOOKUP = "rag.policy_section_lookup"
-    AUTHORIZE = "authority.authorize"
-    EXECUTE = "authority.execute"
-    PROVIDER_CALL = "provider.call"
-    EVAL_CASE = "eval.case"
-    EVAL_SETUP = "eval.setup"
+    TURN = "tau2.turn"
+    POLICY_SEARCH = "policy.search"
 
 
 class EventName(StrEnum):
-    BUDGET_REFUSED = "support.budget_refused"
-    VERIFICATION_FAILED = "support.verification_failed"
+    MUTATION_STAGED = "support.mutation_staged"
+    FALLBACK_REPLY = "support.fallback_reply"
 
 
 class Attr(StrEnum):
@@ -47,33 +36,21 @@ class Attr(StrEnum):
     SPAN_KIND = "openinference.span.kind"
     ERROR_TYPE = "error.type"
 
-    # Customer operation (root)
-    TRACE_ID = "support.trace_id"
-    ROUTE = "support.route"
-    OUTCOME = "support.outcome"
-    ERROR_CODE = "support.error_code"
-    AGENT_MODEL = "support.agent_model"
-    EXECUTION_ADMITTED = "support.execution_admitted"
-    STAGE_COUNT = "support.stage_count"
-    TOOL_CALL_COUNT = "support.tool_call_count"
-    MODEL_CALL_COUNT = "support.model_call_count"
-    CITATION_COUNT = "support.citation_count"
-    ORDER_PRESENT = "support.order_present"
-    ACTION_PRESENT = "support.action_present"
-    APPROVAL_PRESENT = "support.approval_present"
-    ESCALATION_PRESENT = "support.escalation_present"
-    ACTION_TYPE = "support.action.type"
-    ACTION_STATUS = "support.action.status"
-    ESCALATION_REASON = "support.escalation.reason_code"
+    # Episode turn (root)
+    TURN_INDEX = "support.turn.index"
+    TURN_OUTCOME = "support.turn.outcome"
+    SUPERVISOR_STEPS = "support.turn.supervisor_steps"
+    TURN_TOOL_CALLS = "support.turn.tool_calls"
+    IDENTITY_VERIFIED = "support.identity_verified"
+    CONFIRMATION_PENDING = "support.confirmation_pending"
+    ESCALATED = "support.escalated"
 
-    # Stage (agent.*) and orchestration spans
-    STAGE = "support.stage"
+    # Agents (agent.*)
     AGENT = "support.agent"
-    STAGE_STATUS = "support.stage.status"
-    STAGE_ERROR_CODE = "support.stage.error_code"
-    STAGE_MODEL_CALLS = "support.stage.model_calls"
-    STAGE_TOOL_CALLS = "support.stage.tool_calls"
-    STAGE_BUDGET_REFUSALS = "support.stage.budget_refusals"
+    NEXT_STEP = "support.supervisor.next_step"
+    SUPERVISOR_CONFIRMED = "support.supervisor.user_confirmed_action"
+    AGENT_STATUS = "support.agent.status"
+    AGENT_TOOL_CALLS = "support.agent.tool_calls"
 
     # Model calls (llm.*)
     LLM_MODEL_NAME = "llm.model_name"
@@ -87,48 +64,15 @@ class Attr(StrEnum):
     # Tools (tool.*)
     TOOL_NAME = "tool.name"
     TOOL_SEQUENCE = "support.tool.sequence"
-    TOOL_CLASS = "support.tool.class"
     TOOL_SIDE_EFFECT = "support.tool.side_effect"
-    TOOL_PERMISSION = "support.tool.permission"
-    TOOL_HANDLER_INVOKED = "support.tool.handler_invoked"
-    TOOL_STATUS = "support.tool.status"
-    TOOL_ERROR_CODE = "support.tool.error_code"
-    TOOL_GUARD_REASON = "support.tool.guard_reason"
-    TOOL_EXCEPTION_TYPE = "support.tool.exception_type"
+    TOOL_EXECUTION = "support.tool.execution"
     TOOL_DISPOSITION = "support.tool.disposition"
+    TOOL_ERROR_CODE = "support.tool.error_code"
     TOOL_REJECTED_ARG_FIELDS = "support.tool.rejected_arg_fields"
     TOOL_REJECTED_ARG_UNKNOWN_COUNT = "support.tool.rejected_arg_unknown_count"
-    TOOL_REJECTED_ARG_PATH_COUNT = "support.tool.rejected_arg_path_count"
-    TOOL_TRUSTED_INJECTED_ARGS = "support.tool.trusted_injected_args"
 
-    # Retrieval (rag.*)
-    RAG_METHOD = "support.rag.method"
-    RAG_TOP_K = "support.rag.top_k"
-    RAG_RESULT_COUNT = "support.rag.result_count"
-    RAG_SECTION_FOUND = "support.rag.section_found"
-    RAG_RULESET_VERSION = "support.ruleset_version"
-    EMBEDDING_MODEL_NAME = "embedding.model_name"
-
-    # Deterministic authority (authority.*, provider.call)
-    AUTHORIZATION_DECISION = "support.authorization.decision"
-    AUTHORIZATION_REASON = "support.authorization.reason_code"
-    AUTHORIZATION_REPLAYED = "support.authorization.replayed"
-    EXECUTION_STATUS = "support.execution.status"
-    EXECUTION_REPLAYED = "support.execution.replayed"
-    PROVIDER_OPERATION = "support.provider.operation"
-    PROVIDER_OUTCOME = "support.provider.outcome"
-    PROVIDER_DIAGNOSTIC = "support.provider.diagnostic"
-
-    # Evaluation (eval.*)
-    EVAL_REPORT_ID = "eval.report_id"
-    EVAL_CASE_ID = "eval.case_id"
-    EVAL_CATEGORY = "eval.category"
-    EVAL_TIER = "eval.tier"
-    EVAL_MODE = "eval.mode"
-    EVAL_PASSED = "eval.passed"
-    EVAL_HARNESS_ERROR = "eval.harness_error"
-    EVAL_SAFETY_VIOLATION_COUNT = "eval.safety_violation_count"
-    EVAL_SETUP_STEP_COUNT = "eval.setup.step_count"
+    # Policy retrieval
+    POLICY_RESULT_COUNT = "support.policy.result_count"
 
 
 class ResourceAttr(StrEnum):

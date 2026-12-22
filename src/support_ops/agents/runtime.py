@@ -1,41 +1,27 @@
-"""Runtime: what running an agent means.
+"""The runtime boundary between deterministic orchestration and LLM agents.
 
-Defines the provider- and SDK-independent execution boundary between orchestration and an
-agent: ``AgentRuntime``, ``StageRequest``, ``StageRunResult``, and ``StageFailure``.
-Deterministic test runtimes and the Agents SDK runtime both implement it; this module must
-not depend on SDK details.
+The orchestrator depends only on this protocol, so tests can drive it with a scripted
+runtime and production uses the OpenAI Agents SDK (``sdk_runtime``).
 """
 
-from dataclasses import dataclass
-from typing import Any, Protocol, TypeVar
+from collections.abc import Awaitable, Callable
+from typing import Protocol
 
-from support_ops.agents.contracts import RunErrorCode
-from support_ops.tools.spec import AgentName
+from support_ops.agents.contracts import SupervisorDecision
+from support_ops.agents.definitions import SpecialistDefinition
 
-TOutput = TypeVar("TOutput")
-
-
-@dataclass(frozen=True, slots=True)
-class StageRequest:
-    agent: AgentName
-    input_text: str
-    max_turns: int
-    context: Any
-
-
-@dataclass(frozen=True, slots=True)
-class StageRunResult[TOutput]:
-    output: TOutput
-    model_calls: int
-    """Model requests the runtime observed for this stage (never inferred from turns)."""
-
-
-class StageFailure(Exception):  # noqa: N818
-    def __init__(self, code: RunErrorCode, *, model_calls: int = 0):
-        super().__init__(code.value)
-        self.code = code
-        self.model_calls = model_calls
+# (tool_name, raw JSON arguments) -> text returned to the model. Always goes through the
+# ToolRegistry; never raises for refused calls.
+type ToolInvoker = Callable[[str, str], Awaitable[str]]
 
 
 class AgentRuntime(Protocol):
-    async def run_stage(self, request: StageRequest) -> StageRunResult[object]: ...
+    async def decide(self, brief: str) -> SupervisorDecision:
+        """Run the Supervisor on a code-built brief."""
+        ...
+
+    async def run_specialist(
+        self, definition: SpecialistDefinition, task_brief: str, invoker: ToolInvoker
+    ) -> str:
+        """Run one specialist activation; return its report text for the Supervisor."""
+        ...

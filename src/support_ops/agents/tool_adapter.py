@@ -1,80 +1,50 @@
-"""Tool adapter: how the Agents SDK reaches the ``ToolRegistry``.
+"""OpenAI Agents SDK ``FunctionTool``s that route every call through the ``ToolInvoker``.
 
-Bridges SDK ``FunctionTool`` calls to the Phase 5 ``ToolRegistry`` through the stage's tool
-context, binding each tool to its trusted agent identity and reusing the registry's strict
-input schemas. Whether a tool is offered on a turn is asked of the stage's tool context.
-SDK tools never call deterministic services directly.
+The model sees a simplified JSON schema (no regex/length keywords, which Gemini's
+OpenAI-compatible endpoint may reject); the registry still validates every call against the
+full strict Pydantic contract.
 """
 
-import json
 from typing import Any
 
-from agents import AgentBase, RunContextWrapper
 from agents.strict_schema import ensure_strict_json_schema
 from agents.tool import FunctionTool
 from agents.tool_context import ToolContext
 
-from support_ops.tools.registry import ToolRegistry
-from support_ops.tools.results import ToolResult, ToolResultStatus
-from support_ops.tools.spec import AgentName
+from support_ops.agents.runtime import ToolInvoker
+from support_ops.tools.spec import ToolSpec
+
+_MODEL_HIDDEN_KEYWORDS = frozenset({"pattern", "minLength", "maxLength", "title"})
+_NAME_MAPS = frozenset({"properties", "$defs"})
 
 
-class AgentBindingError(RuntimeError):
-    """Raised when a stage tool context is used by the wrong SDK agent."""
-
-
-def serialize_tool_result(result: ToolResult) -> str:
-    if result.status is ToolResultStatus.OK:
-        payload: dict[str, object] = {
-            "status": "ok",
-            "output": result.output.model_dump(mode="json") if result.output is not None else None,
+def _simplify(node: Any, *, names: bool = False) -> Any:
+    """Drop hidden keywords; keys of ``properties``/``$defs`` maps are names, kept as is."""
+    if isinstance(node, dict):
+        return {
+            key: _simplify(value, names=not names and key in _NAME_MAPS)
+            for key, value in node.items()
+            if names or key not in _MODEL_HIDDEN_KEYWORDS
         }
-    else:
-        if result.error is None:
-            raise ValueError("ToolResult ERROR requires an error payload.")
-        payload = {
-            "status": "error",
-            "error": {
-                "code": result.error.code.value,
-                "message": result.error.message,
-                "retryable": result.error.retryable,
-                "fields": list(result.error.fields),
-            },
-        }
-    return json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    if isinstance(node, list):
+        return [_simplify(value) for value in node]
+    return node
 
 
-def build_function_tool(registry: ToolRegistry, agent: AgentName, tool_name: str) -> FunctionTool:
-    if not registry.is_allowed(agent, tool_name):
-        raise ValueError(f"{agent.value} is not allowlisted for {tool_name}.")
-    spec = registry.get(tool_name)
-    if spec is None:
-        raise ValueError(f"Unknown tool: {tool_name}")
+def model_facing_schema(spec: ToolSpec) -> dict[str, Any]:
+    return ensure_strict_json_schema(_simplify(spec.args_model.model_json_schema()))
 
-    async def _invoke(ctx: ToolContext[Any], raw: str) -> str:
-        if ctx.context.agent is not agent:
-            raise AgentBindingError("Tool context agent does not match bound agent.")
-        return str(
-            await ctx.context.invoke_tool(
-                tool_name,
-                raw,
-                provider_tool_call_id=ctx.tool_call_id,
-            )
-        )
 
-    def _enabled(ctx: RunContextWrapper[Any], _agent: AgentBase[Any]) -> bool:
-        # Evaluated by the SDK before every model turn, against the stage's own context.
-        return bool(ctx.context.tool_enabled(tool_name))
+def build_function_tool(spec: ToolSpec, invoker: ToolInvoker) -> FunctionTool:
+    name = spec.name.value
+
+    async def _invoke(ctx: ToolContext[Any], raw_arguments: str) -> str:
+        return await invoker(name, raw_arguments)
 
     return FunctionTool(
-        name=tool_name,
+        name=name,
         description=spec.description,
-        params_json_schema=ensure_strict_json_schema(spec.input_model.model_json_schema()),
+        params_json_schema=model_facing_schema(spec),
         on_invoke_tool=_invoke,
         strict_json_schema=True,
-        is_enabled=_enabled,
     )
-
-
-def build_agent_tools(registry: ToolRegistry, agent: AgentName) -> tuple[FunctionTool, ...]:
-    return tuple(build_function_tool(registry, agent, name) for name in registry.tools_for(agent))

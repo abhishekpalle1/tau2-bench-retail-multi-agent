@@ -81,11 +81,11 @@ def test_span_exception_marks_error_without_message_and_reraises_same_object() -
     with (
         capture_spans() as exporter,
         pytest.raises(ValueError, match="exception-message") as excinfo,
-        span("rag.policy_search", SpanKindLabel.RETRIEVER),
+        span("policy.search", SpanKindLabel.RETRIEVER),
     ):
         raise error
     assert excinfo.value is error
-    captured = one(exporter, "rag.policy_search")
+    captured = one(exporter, "policy.search")
     assert is_error(captured)
     assert captured.status.description is None
     assert captured.events == ()
@@ -97,17 +97,17 @@ def test_unset_on_exceptions_leave_status_unset() -> None:
     with (
         capture_spans() as exporter,
         pytest.raises(LookupError),
-        span("rag.policy_section_lookup", SpanKindLabel.RETRIEVER, unset_on=(LookupError,)),
+        span("policy.lookup", SpanKindLabel.RETRIEVER, unset_on=(LookupError,)),
     ):
         raise LookupError
-    captured = one(exporter, "rag.policy_section_lookup")
+    captured = one(exporter, "policy.lookup")
     assert is_unset(captured)
     assert Attr.ERROR_TYPE not in attrs(captured)
 
 
 def test_cancellation_is_reported_as_cancelled() -> None:
     async def scenario() -> None:
-        with span("agent.order", SpanKindLabel.AGENT):
+        with span("agent.order_fulfillment", SpanKindLabel.AGENT):
             await asyncio.sleep(10)
 
     async def main() -> None:
@@ -119,7 +119,7 @@ def test_cancellation_is_reported_as_cancelled() -> None:
 
     with capture_spans() as exporter:
         asyncio.run(main())
-    assert attrs(one(exporter, "agent.order"))[Attr.ERROR_TYPE] == "cancelled"
+    assert attrs(one(exporter, "agent.order_fulfillment"))[Attr.ERROR_TYPE] == "cancelled"
 
 
 def test_attributes_are_closed_capped_and_none_is_dropped() -> None:
@@ -129,9 +129,9 @@ def test_attributes_are_closed_capped_and_none_is_dropped() -> None:
             "customer_operation",
             SpanKindLabel.CHAIN,
             {
-                Attr.ROUTE: "x" * 500,
-                Attr.ERROR_CODE: None,
-                Attr.TOOL_TRUSTED_INJECTED_ARGS: tuple(f"f{i}" for i in range(20)),
+                Attr.NEXT_STEP: "x" * 500,
+                Attr.TOOL_ERROR_CODE: None,
+                Attr.TOOL_REJECTED_ARG_FIELDS: tuple(f"f{i}" for i in range(20)),
                 "free.form": "dropped",  # type: ignore[dict-item]
             },
         ),
@@ -139,9 +139,9 @@ def test_attributes_are_closed_capped_and_none_is_dropped() -> None:
         pass
     exported = attrs(one(exporter, "customer_operation"))
     assert exported[Attr.SPAN_KIND] == "CHAIN"
-    assert len(exported[Attr.ROUTE]) == 128
-    assert Attr.ERROR_CODE not in exported
-    assert len(exported[Attr.TOOL_TRUSTED_INJECTED_ARGS]) == 10
+    assert len(exported[Attr.NEXT_STEP]) == 128
+    assert Attr.TOOL_ERROR_CODE not in exported
+    assert len(exported[Attr.TOOL_REJECTED_ARG_FIELDS]) == 10
     assert "free.form" not in exported
 
 
@@ -154,26 +154,26 @@ def test_attribute_builder_failure_never_reaches_the_caller() -> None:
         span("customer_operation", SpanKindLabel.CHAIN) as current,
     ):
         record(current, broken)
-        add_event(current, EventName.VERIFICATION_FAILED, {Attr.STAGE: "order"})
+        add_event(current, EventName.FALLBACK_REPLY, {Attr.AGENT: "supervisor"})
     captured = one(exporter, "customer_operation")
     assert is_unset(captured)
-    assert [event.name for event in captured.events] == ["support.verification_failed"]
+    assert [event.name for event in captured.events] == ["support.fallback_reply"]
 
 
 def test_root_trace_index_keeps_bounded_root_entries_only() -> None:
     index = RootTraceIndex(capacity=2)
     with capture_spans() as exporter:
-        for case in ("EVAL-AUT-01", "EVAL-AUT-02", "EVAL-AUT-03"):
+        for turn in (1, 2, 3):
             with (
-                span("eval.case", SpanKindLabel.CHAIN, {Attr.EVAL_CASE_ID: case}),
-                span("customer_operation", SpanKindLabel.CHAIN),
+                span("tau2.turn", SpanKindLabel.CHAIN, {Attr.TURN_INDEX: turn}),
+                span("agent.supervisor", SpanKindLabel.AGENT),
             ):
                 pass
     for finished_span in exporter.get_finished_spans():
         index.on_end(finished_span)
     entries = index.entries()
-    assert [entry.eval_case_id for entry in entries] == ["EVAL-AUT-02", "EVAL-AUT-03"]
-    assert all(entry.span_name == "eval.case" for entry in entries)
+    assert [entry.turn_index for entry in entries] == [2, 3]
+    assert all(entry.span_name == "tau2.turn" for entry in entries)
     assert all(len(entry.native_trace_id) == 32 for entry in entries)
 
 
@@ -206,7 +206,7 @@ def test_zero_sample_ratio_records_nothing() -> None:
 
 def _failing_root() -> None:
     with span("customer_operation", SpanKindLabel.CHAIN) as root:
-        add_event(root, EventName.VERIFICATION_FAILED, {Attr.STAGE: "order"})
+        add_event(root, EventName.FALLBACK_REPLY, {Attr.AGENT: "supervisor"})
         raise RuntimeError(HEADER_SENTINEL)
 
 
@@ -254,5 +254,5 @@ def test_otlp_header_secret_never_appears_in_telemetry(
 
 def test_non_recording_helpers_are_safe() -> None:
     noop = NonRecordingSpan(trace.INVALID_SPAN_CONTEXT)
-    record(noop, lambda: {Attr.ROUTE: "x"})
-    add_event(noop, EventName.BUDGET_REFUSED)
+    record(noop, lambda: {Attr.NEXT_STEP: "x"})
+    add_event(noop, EventName.MUTATION_STAGED)

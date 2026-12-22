@@ -1,33 +1,31 @@
 [project]
 name = "support-ops"
-version = "0.1.0"
-description = "Governed multi-agent customer-support system with deterministic authorization, policy RAG, safe tool execution, evaluation, and observability."
+version = "0.2.0"
+description = "Governed Supervisor + specialist customer-support agents running natively on tau2-bench retail, with deterministic tool gates and OpenTelemetry."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
-    "alembic==1.20.1",
-    "fastapi==0.162.7",
     "openai==3.51.0",
     "openai-agents==0.24.0",
     "opentelemetry-api==1.45.2",
     "opentelemetry-exporter-otlp-proto-http==1.45.2",
     "opentelemetry-sdk==1.45.2",
-    "psycopg[binary]==3.3.9",
     "pydantic==2.14.3",
     "pydantic-settings==2.16.3",
-    "sqlalchemy==2.0.57",
-    "uvicorn==0.54.0",
+    "tau2",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx==0.28.1",
-    "hypothesis==6.170.15",
     "mypy==2.4.1",
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
     "ruff==0.17.5",
 ]
+
+[tool.uv.sources]
+# tau2-bench is not published on PyPI (the PyPI "tau2" project is unrelated); pin the tag.
+tau2 = { git = "https://github.com/sierra-research/tau2-bench", tag = "v2.0.0" }
 
 [tool.uv]
 # Resolution-only caps on transitive packages (not direct dependencies). uv.lock is still
@@ -53,6 +51,7 @@ build-backend = "uv_build"
 line-length = 100
 target-version = "py312"
 src = ["src", "tests"]
+extend-exclude = ["data"]
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "S", "PT", "ASYNC"]
@@ -67,6 +66,17 @@ packages = ["support_ops"]
 mypy_path = "src"
 plugins = ["pydantic.mypy"]
 
+[[tool.mypy.overrides]]
+# tau2-bench ships no type information.
+module = ["tau2", "tau2.*"]
+ignore_missing_imports = true
+follow_imports = "skip"
+
+[[tool.mypy.overrides]]
+# The tau2 adapter subclasses tau2's (untyped) HalfDuplexAgent.
+module = ["support_ops.tau2.agent_adapter"]
+disallow_subclassing_any = false
+
 [tool.pydantic-mypy]
 init_forbid_extra = true
 init_typed = true
@@ -77,7 +87,9 @@ testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 asyncio_mode = "strict"
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+    "ignore::DeprecationWarning:litellm.*:",
+]
 markers = [
-    "live_llm: calls the live Gemini API; requires GEMINI_API_KEY and is excluded from PR CI",
-    "destructive_db: drops/recreates schema in the TEST_DATABASE_URL database; needs APP_ENV=test and ALLOW_TEST_DATABASE_RESET=true",
+    "live_llm: calls the live Gemini API; requires a Gemini credential and is excluded from PR CI",
 ]

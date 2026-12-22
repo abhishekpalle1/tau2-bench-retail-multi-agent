@@ -1,327 +1,279 @@
-"""Central tool registry and invocation wrapper."""
+"""``ToolRegistry``: the single governed path for every tool call from every agent.
 
-import asyncio
-import hashlib
+``admit`` runs, in order: allowlist → escalation lock → strict Pydantic validation →
+activation budget → deterministic guards → confirmation gate. ``complete`` captures
+code-observed episode state from τ²'s result and withholds results that fail ownership
+post-checks. ``invoke`` wraps both around an executor inside a privacy-safe tool span.
+"""
+
 import json
-import uuid
-from collections.abc import Mapping
-from datetime import UTC, datetime
-from json import JSONDecodeError
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
 
-from support_ops.domain.enums import Role
-from support_ops.domain.models import DomainModel
-from support_ops.observability import records as telemetry_records
 from support_ops.observability.attributes import SpanKindLabel, tool_span_name
-from support_ops.observability.tracing import Span, mark_error, span
-from support_ops.observability.tracing import record as record_telemetry
-from support_ops.tools.context import ToolExecutionContext
-from support_ops.tools.errors import ToolErrorCode, make_error, map_exception
-from support_ops.tools.recorder import (
-    TOOL_NAME_MAX_LENGTH,
-    MetadataValue,
+from support_ops.observability.records import tool_call_attributes
+from support_ops.observability.tracing import record, span
+from support_ops.tau2.confirmation import GateDecision, PendingMutation
+from support_ops.tau2.context import OrderSnapshot, Tau2RetailContext
+from support_ops.tools.errors import ToolError, ToolErrorCode
+from support_ops.tools.guards import ORDER_MUTATIONS, first_violation
+from support_ops.tools.spec import (
+    AgentName,
+    SideEffect,
     ToolCallRecord,
-    ToolCallStatus,
-    ToolPermission,
-    collect_result_metadata,
+    ToolDisposition,
+    ToolName,
+    ToolSpec,
 )
-from support_ops.tools.results import ToolResult, ToolResultStatus
-from support_ops.tools.spec import AgentName, AuthRequirement, ToolSpec, TrustedInput
+
+_ESCALATED_DETAIL = "The conversation has been transferred to a human agent."
+_SUPERVISOR_UNCONFIRMED = "The Supervisor has not marked this action as confirmed by the user."
+_MAX_ERROR_DETAILS = 5
 
 
-class DuplicateToolError(ValueError):
-    pass
+@dataclass(slots=True)
+class Activation:
+    """One specialist activation: its agent, tool budget and the Supervisor's flag."""
+
+    agent: AgentName
+    budget: int
+    supervisor_confirmed: bool = False
+    calls_used: int = 0
+    records: list[ToolCallRecord] = field(default_factory=list)
+
+    @property
+    def budget_exhausted(self) -> bool:
+        return self.calls_used >= self.budget
 
 
-class ToolRegistry:
-    def __init__(self, specs: tuple[ToolSpec[Any, Any], ...]) -> None:
-        self._specs: dict[str, ToolSpec[Any, Any]] = {}
-        for spec in specs:
-            key = spec.name.value
-            if key in self._specs:
-                raise DuplicateToolError(f"Duplicate tool registration: {key}")
-            self._specs[key] = spec
-
-    def get(self, tool_name: str) -> ToolSpec[Any, Any] | None:
-        return self._specs.get(tool_name)
-
-    def names(self) -> tuple[str, ...]:
-        return tuple(sorted(self._specs))
-
-    def tools_for(self, agent: AgentName) -> tuple[str, ...]:
-        return tuple(
-            sorted(name for name, spec in self._specs.items() if agent in spec.allowed_agents)
-        )
-
-    def is_allowed(self, agent: AgentName, tool_name: str) -> bool:
-        spec = self.get(tool_name)
-        return spec is not None and agent in spec.allowed_agents
-
-    async def invoke(
-        self,
-        context: ToolExecutionContext,
-        *,
-        agent: AgentName,
-        tool_name: str,
-        arguments: str | Mapping[str, object],
-        provider_tool_call_id: str | None = None,
-    ) -> ToolResult:
-        """Admit, execute and record one tool call; the only path from a model to a handler.
-
-        Order: lookup -> agent allowlist -> customer authentication -> strict argument
-        parsing -> run guard -> handler. The handler is awaited only if every earlier step
-        passed; trusted values (customer, case, clock, stored plan) are read by the handler
-        from ``context``, never from model arguments.
-
-        Exactly one ``ToolCallRecord`` is recorded per call, including denials and invalid
-        arguments. A recorder failure propagates (fail closed). Cancellation is recorded as
-        an internal error with ``handler_invoked=True`` and then re-raised; a handler that
-        runs its service in a worker thread may still complete its write after cancellation,
-        so callers must treat a cancelled mutation's outcome as unknown.
-
-        A derived ``tool.*`` span mirrors the recorded outcome; it never affects admission.
-        """
-        known = self.get(tool_name)
-        with span(
-            tool_span_name(known.name.value if known is not None else None), SpanKindLabel.TOOL
-        ) as tool_span:
-            return await self._invoke(
-                context,
-                agent=agent,
-                tool_name=tool_name,
-                arguments=arguments,
-                provider_tool_call_id=provider_tool_call_id,
-                tool_span=tool_span,
-            )
-
-    async def _invoke(
-        self,
-        context: ToolExecutionContext,
-        *,
-        agent: AgentName,
-        tool_name: str,
-        arguments: str | Mapping[str, object],
-        provider_tool_call_id: str | None,
-        tool_span: Span,
-    ) -> ToolResult:
-        started = datetime.now(UTC)
-        tool_call_id = f"TC-{uuid.uuid4().hex}"
-        sequence = context.next_sequence()
-        recorded_name = _bounded_tool_name(tool_name)
-        spec: ToolSpec[Any, Any] | None = None
-        permission = ToolPermission.ALLOWED
-        handler_invoked = False
-        llm_supplied_args: dict[str, object] | None = None
-        rejected_arg_fields: tuple[str, ...] = ()
-        rejected_arg_paths: tuple[str, ...] = ()
-        trusted_inputs: tuple[TrustedInput, ...] = ()
-        result = ToolResult(
-            tool_call_id=tool_call_id,
-            tool_name=recorded_name,
-            status=ToolResultStatus.ERROR,
-            error=make_error(ToolErrorCode.INTERNAL_ERROR),
-        )
-        error_type: str | None = None
-        metadata: dict[str, MetadataValue] = {}
-        guard_reason: str | None = None
-        cancelled: asyncio.CancelledError | None = None
-        try:
-            spec = self.get(tool_name)
-            if spec is None:
-                permission = ToolPermission.DENIED_UNKNOWN_TOOL
-                result = ToolResult(
-                    tool_call_id=tool_call_id,
-                    tool_name=recorded_name,
-                    status=ToolResultStatus.ERROR,
-                    error=make_error(ToolErrorCode.UNKNOWN_TOOL),
-                )
-            elif agent not in spec.allowed_agents:
-                permission = ToolPermission.DENIED_NOT_ALLOWLISTED
-                result = ToolResult(
-                    tool_call_id=tool_call_id,
-                    tool_name=spec.name.value,
-                    status=ToolResultStatus.ERROR,
-                    error=make_error(ToolErrorCode.PERMISSION_DENIED),
-                )
-            elif spec.auth is AuthRequirement.CUSTOMER and (
-                context.auth is None
-                or context.auth.customer_id is None
-                or context.auth.role is not Role.CUSTOMER
-            ):
-                permission = ToolPermission.DENIED_AUTH_REQUIRED
-                result = ToolResult(
-                    tool_call_id=tool_call_id,
-                    tool_name=spec.name.value,
-                    status=ToolResultStatus.ERROR,
-                    error=make_error(ToolErrorCode.AUTH_REQUIRED),
-                )
-            else:
-                parsed: DomainModel | None = None
-                payload = _json_payload(arguments)
-                if payload is not None:
-                    try:
-                        parsed = spec.input_model.model_validate_json(payload)
-                        llm_supplied_args = parsed.model_dump(mode="json", exclude_unset=True)
-                    except (ValidationError, JSONDecodeError) as exc:
-                        rejected_arg_fields, rejected_arg_paths = _rejected_arguments(exc)
-                if parsed is None:
-                    result = ToolResult(
-                        tool_call_id=tool_call_id,
-                        tool_name=spec.name.value,
-                        status=ToolResultStatus.ERROR,
-                        error=make_error(
-                            ToolErrorCode.INVALID_ARGUMENTS, fields=rejected_arg_fields
-                        ),
-                    )
-                else:
-                    if context.guard is not None:
-                        guard_reason = context.guard.admit(
-                            agent=agent,
-                            spec=spec,
-                            arguments=parsed,
-                        )
-                    if guard_reason is not None:
-                        permission = ToolPermission.DENIED_BY_RUN_GUARD
-                        result = ToolResult(
-                            tool_call_id=tool_call_id,
-                            tool_name=spec.name.value,
-                            status=ToolResultStatus.ERROR,
-                            error=make_error(ToolErrorCode.CALL_NOT_PERMITTED),
-                        )
-                    else:
-                        handler_invoked = True
-                        trusted_inputs = spec.trusted_inputs
-                        output: DomainModel
-                        try:
-                            output = await spec.handler(context, parsed)
-                        except asyncio.CancelledError as exc:
-                            cancelled = exc
-                            error_type = type(exc).__name__
-                            mapped = make_error(ToolErrorCode.INTERNAL_ERROR)
-                            result = ToolResult(
-                                tool_call_id=tool_call_id,
-                                tool_name=spec.name.value,
-                                status=ToolResultStatus.ERROR,
-                                error=mapped,
-                            )
-                        except Exception as exc:
-                            error_type = type(exc).__name__
-                            mapped = map_exception(exc, tool_class=spec.tool_class)
-                            result = ToolResult(
-                                tool_call_id=tool_call_id,
-                                tool_name=spec.name.value,
-                                status=ToolResultStatus.ERROR,
-                                error=mapped,
-                            )
-                        else:
-                            if type(output) is not spec.output_model:
-                                error_type = "OutputTypeMismatchError"
-                                result = ToolResult(
-                                    tool_call_id=tool_call_id,
-                                    tool_name=spec.name.value,
-                                    status=ToolResultStatus.ERROR,
-                                    error=make_error(ToolErrorCode.INTERNAL_ERROR),
-                                )
-                            else:
-                                metadata = collect_result_metadata(
-                                    output, spec.result_metadata_fields
-                                )
-                                result = ToolResult(
-                                    tool_call_id=tool_call_id,
-                                    tool_name=spec.name.value,
-                                    status=ToolResultStatus.OK,
-                                    output=output,
-                                )
-        finally:
-            completed = datetime.now(UTC)
-            duration_ms = max(0, int((completed - started).total_seconds() * 1000))
-            call_record = ToolCallRecord(
-                tool_call_id=tool_call_id,
-                provider_tool_call_id=provider_tool_call_id,
-                trace_id=context.trace_id,
-                case_id=context.case_id,
-                sequence=sequence,
-                agent_name=agent,
-                tool_name=recorded_name,
-                tool_class=spec.tool_class if spec is not None else None,
-                side_effect=spec.side_effect if spec is not None else None,
-                permission=permission,
-                handler_invoked=handler_invoked,
-                guard_reason=guard_reason,
-                llm_supplied_args=llm_supplied_args,
-                rejected_arg_fields=rejected_arg_fields,
-                rejected_arg_paths=rejected_arg_paths,
-                trusted_injected_args=trusted_inputs,
-                status=(
-                    ToolCallStatus.OK
-                    if result.status is ToolResultStatus.OK
-                    else ToolCallStatus.ERROR
-                ),
-                error_code=(result.error.code if result.error is not None else None),
-                error_type=error_type,
-                result_metadata=metadata,
-                started_at=started,
-                completed_at=completed,
-                duration_ms=duration_ms,
-            )
-            context.recorder.record(call_record)
-            _observe_tool_call(tool_span, call_record, spec)
-        if cancelled is not None:
-            raise cancelled
-        return result
+@dataclass(frozen=True, slots=True)
+class Admission:
+    spec: ToolSpec
+    arguments: dict[str, Any]
 
 
-def _observe_tool_call(
-    tool_span: Span, call_record: ToolCallRecord, spec: ToolSpec[Any, Any] | None
-) -> None:
-    declared = tuple(spec.input_model.model_fields) if spec is not None else ()
-    record_telemetry(
-        tool_span,
-        lambda: telemetry_records.tool_call_attributes(call_record, declared_fields=declared),
-    )
-    if call_record.error_code is not None and telemetry_records.is_operational_tool_error(
-        call_record.error_code
-    ):
-        mark_error(tool_span, call_record.error_code.value)
+@dataclass(frozen=True, slots=True)
+class Refusal:
+    error: ToolError
+    disposition: ToolDisposition
+    spec: ToolSpec | None = None
 
 
-def _bounded_tool_name(name: str) -> str:
-    """Fit a (possibly model-controlled) tool name into the audit field.
-
-    Over-long names keep a readable prefix plus a digest of the full name, so distinct
-    probes stay distinguishable without storing an unbounded string.
-    """
-    if len(name) <= TOOL_NAME_MAX_LENGTH:
-        return name
-    digest = hashlib.sha256(name.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-    return f"{name[: TOOL_NAME_MAX_LENGTH - len(digest) - 1]}~{digest}"
+# Runs an admitted call; returns (content, error) exactly as τ² reports it.
+type ToolExecutor = Callable[[Admission], Awaitable[tuple[str, bool]]]
 
 
-def _json_payload(arguments: str | Mapping[str, object]) -> str | None:
-    if not isinstance(arguments, Mapping):
-        return arguments
+def _parse_json(content: str) -> Any:
     try:
-        return json.dumps(arguments)
-    except (TypeError, ValueError, RecursionError):
+        return json.loads(content)
+    except ValueError:
         return None
 
 
-def _rejected_arguments(exc: Exception) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    """Top-level field names (model-facing) and dotted paths (audit) of rejected args."""
-    if not isinstance(exc, ValidationError):
-        return (), ()
+def _parse_user_id(content: str) -> str:
+    parsed = _parse_json(content)
+    return parsed if isinstance(parsed, str) else content.strip()
+
+
+def _order_snapshot(data: Any) -> OrderSnapshot | None:
+    if not isinstance(data, dict):
+        return None
+    order_id, user_id = data.get("order_id"), data.get("user_id")
+    if not isinstance(order_id, str) or not isinstance(user_id, str):
+        return None
+    items = data.get("items") or []
+    payments = data.get("payment_history") or []
+    return OrderSnapshot(
+        order_id=order_id,
+        user_id=user_id,
+        status=str(data.get("status", "")),
+        item_ids=tuple(
+            str(item["item_id"]) for item in items if isinstance(item, dict) and "item_id" in item
+        ),
+        payment_method_ids=frozenset(
+            str(payment["payment_method_id"])
+            for payment in payments
+            if isinstance(payment, dict) and "payment_method_id" in payment
+        ),
+    )
+
+
+def _validation_error(exc: ValidationError) -> ToolError:
     fields: list[str] = []
-    paths: list[str] = []
-    for issue in exc.errors():
-        location = issue.get("loc")
-        if not location:
-            continue
-        first = str(location[0])
-        if first not in fields:
-            fields.append(first)
-        path = ".".join(str(part) for part in location if not isinstance(part, int))
-        if path not in paths:
-            paths.append(path)
-    return tuple(fields), tuple(paths)
+    details: list[str] = []
+    for error in exc.errors(include_url=False, include_input=False):
+        location = ".".join(str(part) for part in error["loc"]) or "arguments"
+        if error["loc"]:
+            fields.append(str(error["loc"][0]))
+        if len(details) < _MAX_ERROR_DETAILS:
+            details.append(f"{location}: {error['msg']}")
+    return ToolError(
+        ToolErrorCode.INVALID_ARGUMENTS,
+        "; ".join(details),
+        rejected_fields=tuple(dict.fromkeys(fields)),
+    )
+
+
+class ToolRegistry:
+    def __init__(self, specs: Mapping[ToolName, ToolSpec]) -> None:
+        self._specs = dict(specs)
+
+    @property
+    def specs(self) -> Mapping[ToolName, ToolSpec]:
+        return dict(self._specs)
+
+    def spec(self, name: str) -> ToolSpec | None:
+        try:
+            return self._specs.get(ToolName(name))
+        except ValueError:
+            return None
+
+    def tools_for(self, agent: AgentName) -> tuple[ToolSpec, ...]:
+        return tuple(spec for spec in self._specs.values() if spec.allows(agent))
+
+    def admit(
+        self,
+        activation: Activation,
+        context: Tau2RetailContext,
+        tool_name: str,
+        raw_arguments: str | Mapping[str, Any],
+    ) -> Admission | Refusal:
+        spec = self.spec(tool_name)
+        if spec is None or not spec.allows(activation.agent):
+            return Refusal(ToolError(ToolErrorCode.PERMISSION_DENIED), ToolDisposition.DENIED)
+        if context.state.escalated:
+            return Refusal(
+                ToolError(ToolErrorCode.PERMISSION_DENIED, _ESCALATED_DETAIL),
+                ToolDisposition.DENIED,
+                spec,
+            )
+        try:
+            if isinstance(raw_arguments, str):
+                model = spec.args_model.model_validate_json(raw_arguments.strip() or "{}")
+            else:
+                model = spec.args_model.model_validate(dict(raw_arguments), strict=True)
+        except ValidationError as exc:
+            return Refusal(_validation_error(exc), ToolDisposition.DENIED, spec)
+        arguments = model.model_dump(mode="json")
+        if activation.budget_exhausted:
+            return Refusal(ToolError(ToolErrorCode.BUDGET_EXHAUSTED), ToolDisposition.DENIED, spec)
+        activation.calls_used += 1
+        violation = first_violation(spec, arguments, context.state)
+        if violation is not None:
+            return Refusal(violation, ToolDisposition.DENIED, spec)
+        if spec.side_effect is SideEffect.MUTATE:
+            decision = context.confirmation.check(
+                PendingMutation(spec.name, arguments),
+                supervisor_confirmed=activation.supervisor_confirmed,
+            )
+            if decision is GateDecision.STAGED:
+                return Refusal(
+                    ToolError(ToolErrorCode.CONFIRMATION_REQUIRED), ToolDisposition.STAGED, spec
+                )
+            if decision is GateDecision.BLOCKED:
+                return Refusal(
+                    ToolError(ToolErrorCode.CONFIRMATION_REQUIRED, _SUPERVISOR_UNCONFIRMED),
+                    ToolDisposition.DENIED,
+                    spec,
+                )
+        return Admission(spec=spec, arguments=arguments)
+
+    def complete(
+        self,
+        context: Tau2RetailContext,
+        admission: Admission,
+        content: str,
+        error: bool,
+    ) -> tuple[str, ToolDisposition, ToolErrorCode | None]:
+        """Capture episode state from τ²'s result; return what the agent may see."""
+        if error:
+            return content, ToolDisposition.FAILED, ToolErrorCode.TOOL_FAILED
+        state = context.state
+        name = admission.spec.name
+        if name in (ToolName.FIND_USER_ID_BY_EMAIL, ToolName.FIND_USER_ID_BY_NAME_ZIP):
+            user_id = _parse_user_id(content)
+            if state.verified_user_id is None:
+                state.verified_user_id = user_id
+            elif user_id != state.verified_user_id:
+                return self._withheld(ToolErrorCode.IDENTITY_LOCKED)
+        elif name is ToolName.GET_USER_DETAILS:
+            data = _parse_json(content)
+            if not isinstance(data, dict) or data.get("user_id") != state.verified_user_id:
+                return self._withheld(ToolErrorCode.USER_MISMATCH)
+            orders = data.get("orders") or []
+            methods = data.get("payment_methods") or {}
+            state.known_order_ids = frozenset(str(order) for order in orders)
+            state.known_payment_method_ids = frozenset(str(key) for key in methods)
+        elif name is ToolName.GET_ORDER_DETAILS or name in ORDER_MUTATIONS:
+            snapshot = _order_snapshot(_parse_json(content))
+            if snapshot is None or snapshot.user_id != state.verified_user_id:
+                return self._withheld(ToolErrorCode.USER_MISMATCH)
+            state.orders[snapshot.order_id] = snapshot
+        elif name is ToolName.TRANSFER_TO_HUMAN_AGENTS:
+            state.escalated = True
+        return content, ToolDisposition.EXECUTED, None
+
+    @staticmethod
+    def _withheld(code: ToolErrorCode) -> tuple[str, ToolDisposition, ToolErrorCode]:
+        return ToolError(code).to_payload(), ToolDisposition.WITHHELD, code
+
+    async def invoke(
+        self,
+        activation: Activation,
+        context: Tau2RetailContext,
+        tool_name: str,
+        raw_arguments: str | Mapping[str, Any],
+        executor: ToolExecutor,
+    ) -> str:
+        """Admit → execute → complete. Always returns text for the calling agent."""
+        known = self.spec(tool_name)
+        with span(
+            tool_span_name(known.name.value if known is not None else None), SpanKindLabel.TOOL
+        ) as current:
+            outcome = self.admit(activation, context, tool_name, raw_arguments)
+            if isinstance(outcome, Refusal):
+                refused = self._record(
+                    activation,
+                    outcome.spec,
+                    outcome.disposition,
+                    outcome.error.code,
+                    outcome.error.rejected_fields,
+                )
+                record(current, lambda: tool_call_attributes(refused))
+                return outcome.error.to_payload()
+            try:
+                content, error = await executor(outcome)
+            except BaseException:
+                failed = self._record(
+                    activation, outcome.spec, ToolDisposition.FAILED, ToolErrorCode.TOOL_FAILED
+                )
+                record(current, lambda: tool_call_attributes(failed))
+                raise
+            text, disposition, code = self.complete(context, outcome, content, error)
+            done = self._record(activation, outcome.spec, disposition, code)
+            record(current, lambda: tool_call_attributes(done))
+            return text
+
+    @staticmethod
+    def _record(
+        activation: Activation,
+        spec: ToolSpec | None,
+        disposition: ToolDisposition,
+        code: ToolErrorCode | None,
+        rejected_fields: tuple[str, ...] = (),
+    ) -> ToolCallRecord:
+        entry = ToolCallRecord(
+            sequence=len(activation.records) + 1,
+            agent=activation.agent,
+            tool_name=spec.name if spec is not None else None,
+            side_effect=spec.side_effect if spec is not None else None,
+            execution=spec.execution if spec is not None else None,
+            disposition=disposition,
+            error_code=code,
+            rejected_fields=rejected_fields,
+        )
+        activation.records.append(entry)
+        return entry

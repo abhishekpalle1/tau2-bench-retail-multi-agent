@@ -1,97 +1,63 @@
-"""Tool-surface safe errors and exception mapping."""
+"""Structured tool errors returned to the calling agent (never raised into the SDK)."""
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from enum import StrEnum
-
-from sqlalchemy.exc import OperationalError
-
-from support_ops.domain.errors import (
-    PolicyEvaluationError,
-    RefundCalculationError,
-)
-from support_ops.rag.embeddings import EmbeddingRateLimitedError, EmbeddingUnavailableError
-from support_ops.rag.errors import PolicySectionNotFoundError
-from support_ops.services.errors import (
-    ActionNotFoundError,
-    CaseNotFoundError,
-    EscalationRejectedError,
-    OrderNotFoundError,
-)
-from support_ops.tools.spec import ToolClass
 
 
 class ToolErrorCode(StrEnum):
-    UNKNOWN_TOOL = "unknown_tool"
     PERMISSION_DENIED = "permission_denied"
-    AUTH_REQUIRED = "auth_required"
     INVALID_ARGUMENTS = "invalid_arguments"
-    NOT_FOUND = "not_found"
-    BUSINESS_RULE_VIOLATION = "business_rule_violation"
-    UNAVAILABLE = "unavailable"
-    CALL_NOT_PERMITTED = "call_not_permitted"
-    INTERNAL_ERROR = "internal_error"
+    BUDGET_EXHAUSTED = "budget_exhausted"
+    IDENTITY_NOT_VERIFIED = "identity_not_verified"
+    USER_MISMATCH = "user_mismatch"
+    ORDER_NOT_INSPECTED = "order_not_inspected"
+    PAYMENT_METHOD_UNVERIFIED = "payment_method_unverified"
+    CONFIRMATION_REQUIRED = "confirmation_required"
+    IDENTITY_LOCKED = "identity_locked"
+    # τ²'s environment executed the call and reported an error (e.g. order not found).
+    TOOL_FAILED = "tool_failed"
 
 
-_ERROR_MESSAGES = {
-    ToolErrorCode.UNKNOWN_TOOL: "Tool is not available.",
-    ToolErrorCode.PERMISSION_DENIED: "This agent is not allowed to call that tool.",
-    ToolErrorCode.AUTH_REQUIRED: "Customer authentication is required for this tool.",
-    ToolErrorCode.INVALID_ARGUMENTS: "Tool arguments are invalid.",
-    ToolErrorCode.NOT_FOUND: "Requested resource was not found.",
-    ToolErrorCode.BUSINESS_RULE_VIOLATION: "The request violates business rules.",
-    ToolErrorCode.UNAVAILABLE: "A required backend dependency is temporarily unavailable.",
-    ToolErrorCode.CALL_NOT_PERMITTED: (
-        "This tool call is not permitted at this point of the operation."
+_GUIDANCE: dict[ToolErrorCode, str] = {
+    ToolErrorCode.PERMISSION_DENIED: "This tool is not available to you. Report back instead.",
+    ToolErrorCode.INVALID_ARGUMENTS: "Fix the arguments to match the tool schema exactly.",
+    ToolErrorCode.BUDGET_EXHAUSTED: "Tool budget exhausted. Stop and report what you found.",
+    ToolErrorCode.IDENTITY_NOT_VERIFIED: (
+        "Verify the customer's identity first with find_user_id_by_email or "
+        "find_user_id_by_name_zip."
     ),
-    ToolErrorCode.INTERNAL_ERROR: "An internal tool error occurred.",
+    ToolErrorCode.USER_MISMATCH: (
+        "That record does not belong to the verified customer. Do not use it."
+    ),
+    ToolErrorCode.ORDER_NOT_INSPECTED: (
+        "Look up the order with get_order_details (Customer & Order) before changing it."
+    ),
+    ToolErrorCode.PAYMENT_METHOD_UNVERIFIED: (
+        "Use a payment method of the verified customer, as shown by get_user_details or the "
+        "order's payment history."
+    ),
+    ToolErrorCode.CONFIRMATION_REQUIRED: (
+        "The action was staged and needs the customer's explicit confirmation. Do not retry; "
+        "stop and report that confirmation is required."
+    ),
+    ToolErrorCode.IDENTITY_LOCKED: (
+        "The customer's identity is already verified as a different user; the result is withheld."
+    ),
+    ToolErrorCode.TOOL_FAILED: "The tool reported an error.",
 }
 
 
 @dataclass(frozen=True, slots=True)
 class ToolError:
     code: ToolErrorCode
-    message: str
-    retryable: bool
-    fields: tuple[str, ...] = ()
+    detail: str | None = None
+    rejected_fields: tuple[str, ...] = field(default=())
 
-    def __post_init__(self) -> None:
-        if len(self.message) > 200:
-            raise ValueError("ToolError.message must be at most 200 characters.")
+    @property
+    def message(self) -> str:
+        guidance = _GUIDANCE[self.code]
+        return f"{guidance} {self.detail}" if self.detail else guidance
 
-
-def make_error(
-    code: ToolErrorCode, *, retryable: bool = False, fields: tuple[str, ...] = ()
-) -> ToolError:
-    return ToolError(code=code, message=_ERROR_MESSAGES[code], retryable=retryable, fields=fields)
-
-
-def map_exception(exc: Exception, *, tool_class: ToolClass) -> ToolError:
-    """Classify a handler exception for the model.
-
-    Only deterministic refusals become ``business_rule_violation``. An internal invariant
-    breach (``DomainInvariantError``) or any unclassified error is ``internal_error``, so an
-    infrastructure or data fault is never presented as a business decision.
-    """
-    if isinstance(
-        exc,
-        (
-            ActionNotFoundError,
-            OrderNotFoundError,
-            CaseNotFoundError,
-            PolicySectionNotFoundError,
-        ),
-    ):
-        return make_error(ToolErrorCode.NOT_FOUND)
-    if isinstance(
-        exc,
-        (
-            RefundCalculationError,
-            PolicyEvaluationError,
-            EscalationRejectedError,
-        ),
-    ):
-        return make_error(ToolErrorCode.BUSINESS_RULE_VIOLATION)
-    if isinstance(exc, (EmbeddingRateLimitedError, EmbeddingUnavailableError, OperationalError)):
-        retryable = tool_class is not ToolClass.MUTATE
-        return make_error(ToolErrorCode.UNAVAILABLE, retryable=retryable)
-    return make_error(ToolErrorCode.INTERNAL_ERROR)
+    def to_payload(self) -> str:
+        return json.dumps({"error": {"code": self.code.value, "message": self.message}})

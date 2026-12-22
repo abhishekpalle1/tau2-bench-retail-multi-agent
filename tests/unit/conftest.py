@@ -2,13 +2,8 @@ import pytest
 
 CONFIG_ENV_VARS = (
     "APP_ENV",
-    "DATABASE_URL",
-    "TEST_DATABASE_URL",
-    "ALLOW_TEST_DATABASE_RESET",
-    "ALLOW_DEV_DATABASE_RESET",
     "AGENT_MODEL",
-    "JUDGE_MODEL",
-    "EMBEDDING_MODEL",
+    "USER_SIM_MODEL",
     "GEMINI_API_KEY",
     "GEMINI_OPENAI_BASE_URL",
     "TRACING_ENABLED",
@@ -19,13 +14,6 @@ CONFIG_ENV_VARS = (
     "OTEL_EXPORTER_OTLP_HEADERS",
     "PHOENIX_PROJECT_NAME",
     "GIT_SHA",
-    "DEMO_AUTH_ENABLED",
-    "DEMO_AUTH_TOKENS",
-    "DEMO_SCENARIO_CLOCK",
-    "API_OPERATION_TIMEOUT_SECONDS",
-    "API_MAX_CONCURRENT_OPERATIONS",
-    # Gate CLIs append to the Actions job summary; tests must never write to CI's real one.
-    "GITHUB_STEP_SUMMARY",
 )
 
 

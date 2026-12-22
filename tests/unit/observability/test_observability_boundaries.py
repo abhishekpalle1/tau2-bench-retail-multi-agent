@@ -17,8 +17,8 @@ _LEAF_ALLOWED = (
     "support_ops.observability.redaction",
 )
 _LEAF_MODULES = ("__init__.py", "attributes.py", "redaction.py", "tracing.py")
-# Pure mappers and SDK hooks may import more, but never authority or persistence layers.
-_MAPPER_FORBIDDEN = ("support_ops.services", "support_ops.db", "sqlalchemy", "openai")
+# Pure mappers and SDK hooks may import more, but never the governing registry or tau2.
+_MAPPER_FORBIDDEN = ("support_ops.tools.registry", "support_ops.tau2", "tau2", "openai")
 
 
 def _imports(path: Path) -> set[str]:
@@ -43,12 +43,9 @@ def test_core_modules_are_leaves(module: str) -> None:
         assert any(_under(name, prefix) for prefix in _LEAF_ALLOWED), (module, name)
 
 
-@pytest.mark.parametrize("module", ["records.py", "authority_records.py", "model_hooks.py"])
+@pytest.mark.parametrize("module", ["records.py", "model_hooks.py"])
 def test_mappers_never_import_authority_or_persistence(module: str) -> None:
-    path = OBSERVABILITY / module
-    if not path.exists():
-        pytest.skip(f"{module} not present yet")
-    imported = _imports(path)
+    imported = _imports(OBSERVABILITY / module)
     assert not [n for n in imported for p in _MAPPER_FORBIDDEN if _under(n, p)]
 
 

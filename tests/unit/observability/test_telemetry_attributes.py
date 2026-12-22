@@ -47,8 +47,8 @@ def test_tool_call_id_is_not_an_exported_key() -> None:
 
 
 def test_span_names_are_closed_forms() -> None:
-    assert agent_span_name("triage") == "agent.triage"
-    assert llm_span_name("order") == "llm.order"
+    assert agent_span_name("supervisor") == "agent.supervisor"
+    assert llm_span_name("catalog_pricing") == "llm.catalog_pricing"
     assert tool_span_name("search_policy") == "tool.search_policy"
     assert tool_span_name(None) == "tool.unknown"
-    assert {name.value for name in SpanName} >= {"customer_operation", "provider.call"}
+    assert {name.value for name in SpanName} >= {"tau2.turn", "policy.search"}
