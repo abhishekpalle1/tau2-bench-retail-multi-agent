@@ -19,6 +19,12 @@ See [docs/architecture.md](docs/architecture.md) for the design and
 | Order Fulfillment | `cancel_pending_order`, `modify_pending_order_items`, `modify_pending_order_address`, `modify_pending_order_payment`, `exchange_delivered_order_items`, `return_delivered_order_items`, `modify_user_address` |
 | Policy & Escalation | `search_policy` (local index of `policy.md`), `transfer_to_human_agents` |
 
+**Where to read the tool code:** The 16 retail tools are implemented in
+[`RetailTools` in τ²-bench v2.0.0](https://github.com/sierra-research/tau2-bench/blob/v2.0.0/src/tau2/domains/retail/tools.py).
+This repo's [tool catalog](src/support_ops/tools/catalog.py) shows which tools each agent
+can call. The one local tool, `search_policy`, uses the
+[policy index](src/support_ops/tau2/policy_index.py).
+
 ## Setup
 
 1. `uv sync`

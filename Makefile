@@ -5,6 +5,8 @@ UV_RUN := uv run --locked
 # Local Phoenix runs isolated through uvx; it is never a project dependency (keep in sync
 # with $PhoenixVersion in tasks.ps1).
 PHOENIX_VERSION := 21.0.0
+# Phoenix 21.0.0 imports opentelemetry.sdk._logs.LoggingHandler, removed in opentelemetry-sdk 1.46.
+PHOENIX_OTEL_SDK := opentelemetry-sdk<1.46
 PHOENIX_PYTHON := 3.12
 PHOENIX_URL := http://127.0.0.1:6006
 PHOENIX_WORKING_DIR ?= $(HOME)/.local/share/support-ops/phoenix
@@ -60,7 +62,7 @@ observability-start:
 	PHOENIX_ALLOW_EXTERNAL_RESOURCES=false PHOENIX_TELEMETRY_ENABLED=false \
 	PHOENIX_DISABLE_AGENT_ASSISTANT=true PHOENIX_AGENTS_DISABLE_BASH=true \
 	PHOENIX_ALLOWED_SANDBOX_PROVIDERS=NONE PHOENIX_ENABLE_MCP_SERVER=false \
-	uvx --python $(PHOENIX_PYTHON) --from "arize-phoenix==$(PHOENIX_VERSION)" phoenix serve
+	uvx --python $(PHOENIX_PYTHON) --from "arize-phoenix==$(PHOENIX_VERSION)" --with "$(PHOENIX_OTEL_SDK)" phoenix serve
 
 observability-smoke:
 	@test "$$(curl -fsS --max-time 5 $(PHOENIX_URL)/arize_phoenix_version)" = "$(PHOENIX_VERSION)" \

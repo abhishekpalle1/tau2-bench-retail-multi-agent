@@ -23,6 +23,8 @@ $ErrorActionPreference = 'Stop'
 # Local Phoenix runs isolated through uvx; it is never a project dependency (keep in sync
 # with PHOENIX_VERSION in the Makefile).
 $PhoenixVersion = '21.0.0'
+# Phoenix 21.0.0 imports opentelemetry.sdk._logs.LoggingHandler, removed in opentelemetry-sdk 1.46.
+$PhoenixOtelSdk = 'opentelemetry-sdk<1.46'
 $PhoenixPython = '3.12'
 $PhoenixUrl = 'http://127.0.0.1:6006'
 
@@ -69,7 +71,7 @@ function Start-Phoenix {
     }
     Write-Host "Phoenix $PhoenixVersion at $PhoenixUrl (OTLP/HTTP $PhoenixUrl/v1/traces); Ctrl+C stops it."
     Invoke-WithProcessEnv $phoenix {
-        & uvx --python $PhoenixPython --from "arize-phoenix==$PhoenixVersion" phoenix serve
+        & uvx --python $PhoenixPython --from "arize-phoenix==$PhoenixVersion" --with $PhoenixOtelSdk phoenix serve
     }
 }
 

@@ -46,6 +46,9 @@ Endpoint, header and `GIT_SHA` validation applies only when tracing is enabled.
 Phoenix is pinned to **`arize-phoenix==21.0.0`** in one constant per task runner
 (`$PhoenixVersion` in `tasks.ps1`, `PHOENIX_VERSION` in the `Makefile`; a unit test keeps them
 equal). It runs on Python 3.12 through `uvx`, isolated from the project environment.
+Both runners also pass `--with "opentelemetry-sdk<1.46"`: Phoenix 21.0.0 imports
+`opentelemetry.sdk._logs.LoggingHandler`, which opentelemetry-sdk 1.46.0 removed, so an
+uncapped `uvx` install fails at startup with an `ImportError`.
 
 ```powershell
 # Terminal 1: Phoenix in the foreground (Ctrl+C stops it)
