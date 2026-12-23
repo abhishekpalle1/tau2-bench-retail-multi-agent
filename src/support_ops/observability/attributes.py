@@ -1,7 +1,8 @@
 """Closed vocabulary of span names, span kinds, events and attribute keys.
 
 Every exported attribute key is a member of ``Attr``. Telemetry is derived and
-non-authoritative; nothing here is read back by production code.
+non-authoritative; nothing here is read back by production code. ``PAYLOAD_ATTRS`` carry
+full synthetic τ² retail text; every other attribute is a short capped label.
 """
 
 from enum import StrEnum
@@ -35,6 +36,12 @@ class Attr(StrEnum):
     # Generic
     SPAN_KIND = "openinference.span.kind"
     ERROR_TYPE = "error.type"
+
+    # OpenInference payloads (full text, shown in Phoenix's Input / Output tabs)
+    INPUT_VALUE = "input.value"
+    INPUT_MIME_TYPE = "input.mime_type"
+    OUTPUT_VALUE = "output.value"
+    OUTPUT_MIME_TYPE = "output.mime_type"
 
     # Episode turn (root)
     TURN_INDEX = "support.turn.index"
@@ -73,6 +80,16 @@ class Attr(StrEnum):
 
     # Policy retrieval
     POLICY_RESULT_COUNT = "support.policy.result_count"
+
+
+class MimeType(StrEnum):
+    """OpenInference ``input.mime_type`` / ``output.mime_type`` values."""
+
+    TEXT = "text/plain"
+    JSON = "application/json"
+
+
+PAYLOAD_ATTRS: frozenset[Attr] = frozenset({Attr.INPUT_VALUE, Attr.OUTPUT_VALUE})
 
 
 class ResourceAttr(StrEnum):

@@ -109,8 +109,8 @@ Usage: .\tasks.ps1 <task> [args]
 
 Observability (local Phoenix via uvx; never run by check/test):
   observability-start  Run Phoenix (pinned version) on 127.0.0.1:6006 in the foreground
-  observability-smoke  Check that the pinned Phoenix is reachable; then trace a run with
-                       TRACING_ENABLED=true and .\tasks.ps1 tau2-run --task-ids 0
+  observability-smoke  Check that the pinned Phoenix is reachable; then, with
+                       TRACING_ENABLED=true in .env, trace a run: .\tasks.ps1 tau2-run --task-ids 0
 '@ | Write-Host
 }
 
@@ -145,7 +145,7 @@ try {
         'observability-start' { Start-Phoenix }
         'observability-smoke' {
             Assert-PhoenixRunning
-            Write-Host "Phoenix $PhoenixVersion is up at $PhoenixUrl. Trace a run with TRACING_ENABLED=true and: .\tasks.ps1 tau2-run --task-ids 0"
+            Write-Host "Phoenix $PhoenixVersion is up at $PhoenixUrl. With TRACING_ENABLED=true in .env, trace a run: .\tasks.ps1 tau2-run --task-ids 0"
         }
     }
 }

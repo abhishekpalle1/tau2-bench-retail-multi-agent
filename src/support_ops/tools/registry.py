@@ -3,7 +3,8 @@
 ``admit`` runs, in order: allowlist → escalation lock → strict Pydantic validation →
 activation budget → deterministic guards → confirmation gate. ``complete`` captures
 code-observed episode state from τ²'s result and withholds results that fail ownership
-post-checks. ``invoke`` wraps both around an executor inside a privacy-safe tool span.
+post-checks. ``invoke`` wraps both around an executor inside a ``tool.*`` span whose
+OpenInference input/output carry the raw arguments and the text returned to the agent.
 """
 
 import json
@@ -15,7 +16,7 @@ from pydantic import ValidationError
 
 from support_ops.observability.attributes import SpanKindLabel, tool_span_name
 from support_ops.observability.records import tool_call_attributes
-from support_ops.observability.tracing import record, span
+from support_ops.observability.tracing import input_payload, output_payload, record, span
 from support_ops.tau2.confirmation import GateDecision, PendingMutation
 from support_ops.tau2.context import OrderSnapshot, Tau2RetailContext
 from support_ops.tools.errors import ToolError, ToolErrorCode
@@ -233,6 +234,7 @@ class ToolRegistry:
         with span(
             tool_span_name(known.name.value if known is not None else None), SpanKindLabel.TOOL
         ) as current:
+            record(current, lambda: input_payload(raw_arguments))
             outcome = self.admit(activation, context, tool_name, raw_arguments)
             if isinstance(outcome, Refusal):
                 refused = self._record(
@@ -242,8 +244,10 @@ class ToolRegistry:
                     outcome.error.code,
                     outcome.error.rejected_fields,
                 )
+                payload = outcome.error.to_payload()
                 record(current, lambda: tool_call_attributes(refused))
-                return outcome.error.to_payload()
+                record(current, lambda: output_payload(payload))
+                return payload
             try:
                 content, error = await executor(outcome)
             except BaseException:
@@ -255,6 +259,7 @@ class ToolRegistry:
             text, disposition, code = self.complete(context, outcome, content, error)
             done = self._record(activation, outcome.spec, disposition, code)
             record(current, lambda: tool_call_attributes(done))
+            record(current, lambda: output_payload(text))
             return text
 
     @staticmethod

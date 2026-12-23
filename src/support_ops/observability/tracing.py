@@ -1,6 +1,10 @@
 """Repository-owned OpenTelemetry lifecycle and span helpers.
 
-Telemetry is derived, optional, non-authoritative, safe to lose and privacy-restricted.
+Telemetry is derived, optional, non-authoritative and safe to lose. When tracing is
+enabled, spans carry the full synthetic τ² retail payloads as OpenInference
+``input.value`` / ``output.value`` (user messages, replies, prompts, model output, tool
+arguments and results) so Phoenix shows them in its Input / Output tabs. Every other
+attribute is a short, capped label from the closed ``Attr`` vocabulary.
 The tracer provider is private to this module: ``trace.set_tracer_provider`` is never
 called, so no third-party library (including the Agents SDK) can emit into it.
 
@@ -11,6 +15,7 @@ so instrumentation can never change business behavior.
 """
 
 import asyncio
+import json
 import logging
 import threading
 from collections import deque
@@ -39,8 +44,21 @@ from opentelemetry.trace import Span as Span
 from opentelemetry.trace import SpanKind as SpanKind
 
 from support_ops.config import Settings
-from support_ops.observability.attributes import Attr, EventName, ResourceAttr, SpanKindLabel
-from support_ops.observability.redaction import cap_string, cap_strings, safe_error_type
+from support_ops.observability.attributes import (
+    PAYLOAD_ATTRS,
+    Attr,
+    EventName,
+    MimeType,
+    ResourceAttr,
+    SpanKindLabel,
+)
+from support_ops.observability.redaction import (
+    MAX_PAYLOAD_LENGTH,
+    cap_payload,
+    cap_string,
+    cap_strings,
+    safe_error_type,
+)
 
 _logger = logging.getLogger(__name__)
 
@@ -59,6 +77,7 @@ class TracingAlreadyConfiguredError(RuntimeError):
 
 def _span_limits() -> SpanLimits:
     # Every limit is explicit so the SDK never falls back to OTEL_* environment variables.
+    # Labels are capped by ``_clean``; the SDK length limit only bounds payload attributes.
     return SpanLimits(
         max_attributes=64,
         max_events=16,
@@ -66,8 +85,8 @@ def _span_limits() -> SpanLimits:
         max_span_attributes=64,
         max_event_attributes=16,
         max_link_attributes=0,
-        max_attribute_length=256,
-        max_span_attribute_length=256,
+        max_attribute_length=MAX_PAYLOAD_LENGTH,
+        max_span_attribute_length=MAX_PAYLOAD_LENGTH,
     )
 
 
@@ -267,12 +286,57 @@ def _clean(attributes: Attributes) -> dict[str, AttrValue]:
         if not isinstance(key, Attr) or value is None:
             continue
         if isinstance(value, str):
-            cleaned[key.value] = cap_string(value)
+            cleaned[key.value] = cap_payload(value) if key in PAYLOAD_ATTRS else cap_string(value)
         elif isinstance(value, tuple):
             cleaned[key.value] = cap_strings(value)
         else:
             cleaned[key.value] = value
     return cleaned
+
+
+def _json_default(value: object) -> object:
+    dump = getattr(value, "model_dump", None)
+    if callable(dump):
+        return dump(mode="json", exclude_none=True)
+    if isinstance(value, Mapping):
+        return dict(value)
+    if isinstance(value, (set, frozenset)):
+        return sorted(value, key=str)
+    return str(value)
+
+
+def _is_json_document(text: str) -> bool:
+    if not text.lstrip().startswith(("{", "[")):
+        return False
+    try:
+        json.loads(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _payload(value: object, mime: MimeType | None) -> tuple[str, MimeType]:
+    if isinstance(value, str):
+        if mime is None:
+            mime = MimeType.JSON if _is_json_document(value) else MimeType.TEXT
+        return value, mime
+    return json.dumps(value, default=_json_default, ensure_ascii=False), mime or MimeType.JSON
+
+
+def input_payload(value: object, mime: MimeType | None = None) -> dict[Attr, AttrValue]:
+    """``input.value`` / ``input.mime_type``.
+
+    Strings pass through (a JSON object/array string is labelled ``application/json``);
+    any other value is serialized to JSON. Use with ``record`` so it is built lazily.
+    """
+    text, kind = _payload(value, mime)
+    return {Attr.INPUT_VALUE: text, Attr.INPUT_MIME_TYPE: kind.value}
+
+
+def output_payload(value: object, mime: MimeType | None = None) -> dict[Attr, AttrValue]:
+    """``output.value`` / ``output.mime_type``; same rules as ``input_payload``."""
+    text, kind = _payload(value, mime)
+    return {Attr.OUTPUT_VALUE: text, Attr.OUTPUT_MIME_TYPE: kind.value}
 
 
 def set_attributes(span: Span, attributes: Attributes) -> None:

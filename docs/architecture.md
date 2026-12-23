@@ -31,8 +31,10 @@ removed; τ²-bench is the benchmark and the database.
    irreversible-mutation confirmation are enforced in code even if a prompt is ignored.
 5. **Provider clients only in `src/support_ops/agents/model_provider.py`.** Gemini via its
    OpenAI-compatible endpoint; model IDs come from configuration (`AGENT_MODEL`).
-6. **Telemetry is derived, optional and privacy-safe.** No prompts, messages, tool
-   arguments, tool results, user IDs, order IDs or payment IDs are exported.
+6. **Telemetry is derived, optional and non-authoritative.** When tracing is enabled, spans
+   carry the full synthetic τ² retail payloads (messages, prompts, model output, tool
+   arguments and results) as OpenInference `input.value` / `output.value` for debugging and
+   error analysis. Secrets, OTLP headers and exception messages are never exported.
 
 ## 3. Runtime topology
 
@@ -197,9 +199,14 @@ Span tree per episode turn: `tau2.turn` (CHAIN) → `agent.supervisor` / `agent.
 (AGENT) → `llm.<agent>` (LLM, via SDK `RunHooks`) and `tool.<name>` (TOOL; the local
 `search_policy` adds a `policy.search` RETRIEVER child). Tool spans carry the tool name, call
 sequence, agent, side effect, execution (`environment` / `local`), disposition (`executed`,
-`denied`, `staged`, `failed`, `withheld`) and the `ToolErrorCode` behind any refusal. Never
-exported: message text, briefs, arguments, results, user/order/payment/item IDs. Tracing is off
-by default (`TRACING_ENABLED=false`); see [observability.md](observability.md).
+`denied`, `staged`, `failed`, `withheld`) and the `ToolErrorCode` behind any refusal. Every
+span also carries OpenInference `input.value` / `output.value`: the user message and reply on
+`tau2.turn`, briefs and decisions/reports on `agent.*`, the prompt and model output on
+`llm.*`, raw arguments and the returned result (or deterministic refusal) on `tool.*`, and
+the query and matches on `policy.search`. The data is τ²'s synthetic retail dataset. Never
+exported: API keys, OTLP header values, exception messages and stack traces. The code default
+is `TRACING_ENABLED=false` (tests and CI export nothing); the `.env.example` template enables it
+for local τ² runs; see [observability.md](observability.md).
 
 ## 10. Testing
 

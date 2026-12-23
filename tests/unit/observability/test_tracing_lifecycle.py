@@ -14,6 +14,7 @@ from span_capture import attrs, exported_text, is_error, is_unset, named, one
 from support_ops.config import Settings
 from support_ops.observability import tracing
 from support_ops.observability.attributes import Attr, EventName, SpanKindLabel
+from support_ops.observability.redaction import MAX_PAYLOAD_LENGTH, PAYLOAD_TRUNCATION_MARKER
 from support_ops.observability.tracing import (
     RootTraceIndex,
     TracingAlreadyConfiguredError,
@@ -130,6 +131,8 @@ def test_attributes_are_closed_capped_and_none_is_dropped() -> None:
             SpanKindLabel.CHAIN,
             {
                 Attr.NEXT_STEP: "x" * 500,
+                Attr.INPUT_VALUE: "y" * 500,
+                Attr.OUTPUT_VALUE: "z" * (MAX_PAYLOAD_LENGTH + 10),
                 Attr.TOOL_ERROR_CODE: None,
                 Attr.TOOL_REJECTED_ARG_FIELDS: tuple(f"f{i}" for i in range(20)),
                 "free.form": "dropped",  # type: ignore[dict-item]
@@ -140,6 +143,9 @@ def test_attributes_are_closed_capped_and_none_is_dropped() -> None:
     exported = attrs(one(exporter, "customer_operation"))
     assert exported[Attr.SPAN_KIND] == "CHAIN"
     assert len(exported[Attr.NEXT_STEP]) == 128
+    assert exported[Attr.INPUT_VALUE] == "y" * 500
+    assert len(exported[Attr.OUTPUT_VALUE]) == MAX_PAYLOAD_LENGTH
+    assert exported[Attr.OUTPUT_VALUE].endswith(PAYLOAD_TRUNCATION_MARKER)
     assert Attr.TOOL_ERROR_CODE not in exported
     assert len(exported[Attr.TOOL_REJECTED_ARG_FIELDS]) == 10
     assert "free.form" not in exported

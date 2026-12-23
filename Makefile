@@ -53,7 +53,7 @@ check: lint typecheck test
 tau2-run:
 	$(UV_RUN) python -m support_ops.tau2 run --domain retail $(ARGS)
 
-# Local Phoenix (never run by check/test). Point OTLP at it with TRACING_ENABLED=true.
+# Local Phoenix (never run by check/test). tau2-run traces to it when TRACING_ENABLED=true (.env).
 observability-start:
 	mkdir -p "$(PHOENIX_WORKING_DIR)"
 	PHOENIX_WORKING_DIR="$(PHOENIX_WORKING_DIR)" \
@@ -67,4 +67,4 @@ observability-start:
 observability-smoke:
 	@test "$$(curl -fsS --max-time 5 $(PHOENIX_URL)/arize_phoenix_version)" = "$(PHOENIX_VERSION)" \
 		|| (echo "Phoenix $(PHOENIX_VERSION) is not reachable at $(PHOENIX_URL); run make observability-start" && exit 1)
-	@echo "Phoenix $(PHOENIX_VERSION) is up at $(PHOENIX_URL). Trace a run: TRACING_ENABLED=true make tau2-run ARGS=\"--task-ids 0\""
+	@echo "Phoenix $(PHOENIX_VERSION) is up at $(PHOENIX_URL). With TRACING_ENABLED=true in .env, trace a run: make tau2-run ARGS=\"--task-ids 0\""

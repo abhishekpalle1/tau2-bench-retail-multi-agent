@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from scripted_runtime import ScriptedRuntime, reply, route
-from span_capture import attrs, exported_text, finished, one
+from span_capture import attrs, finished, one
 from support_ops.agents.contracts import NextStep
 from support_ops.agents.orchestrator import FALLBACK_REPLY, TRANSFER_MESSAGE, SupportOrchestrator
 from support_ops.observability.attributes import Attr, EventName, SpanName
@@ -159,7 +159,22 @@ async def test_mutation_needs_code_rendered_confirmation_then_a_yes_turn() -> No
     assert runtime.drained()
     staged = [span for span in finished(exporter) if span.name == SpanName.TURN and span.events]
     assert [event.name for event in staged[0].events] == [EventName.MUTATION_STAGED]
-    assert "Emma" not in exported_text(finished(exporter))
+    first_turn = attrs(staged[0])
+    assert first_turn[Attr.INPUT_VALUE] == "Emma Smith 10192, cancel #W2417020"
+    assert first_turn[Attr.INPUT_MIME_TYPE] == "text/plain"
+    assert first_turn[Attr.OUTPUT_VALUE] == prompt
+    assert first_turn[Attr.OUTPUT_MIME_TYPE] == "text/plain"
+    verify = attrs(one(exporter, "tool.find_user_id_by_name_zip"))
+    assert json.loads(verify[Attr.INPUT_VALUE]) == VERIFY[1]
+    assert verify[Attr.INPUT_MIME_TYPE] == "application/json"
+    assert verify[Attr.OUTPUT_VALUE] == USER
+    assert verify[Attr.OUTPUT_MIME_TYPE] == "text/plain"
+    cancels = [attrs(s) for s in finished(exporter) if s.name == "tool.cancel_pending_order"]
+    assert "confirmation_required" in cancels[0][Attr.OUTPUT_VALUE]
+    assert json.loads(cancels[-1][Attr.OUTPUT_VALUE])["status"] == "cancelled"
+    supervisor = [attrs(s) for s in finished(exporter) if s.name == "agent.supervisor"]
+    assert "Emma Smith 10192" in supervisor[0][Attr.INPUT_VALUE]
+    assert json.loads(supervisor[0][Attr.OUTPUT_VALUE])["next_step"] == "customer_order"
 
 
 @pytest.mark.asyncio
@@ -174,8 +189,14 @@ async def test_unconfirmed_supervisor_flag_blocks_an_approved_mutation() -> None
     runtime.plan(AgentName.ORDER_FULFILLMENT, [CANCEL], [CANCEL])
     orchestrator, gateway = build(runtime)
 
-    await orchestrator.handle_user_turn("cancel my order please")
-    await orchestrator.handle_user_turn("yes")
+    with capture_spans() as exporter:
+        await orchestrator.handle_user_turn("cancel my order please")
+        await orchestrator.handle_user_turn("yes")
 
     assert "cancel_pending_order" not in gateway.names()
     assert "confirmation_required" in runtime.tool_results[-1][1]
+    blocked = [s for s in finished(exporter) if s.name == "tool.cancel_pending_order"][-1]
+    assert attrs(blocked)[Attr.TOOL_DISPOSITION] == "denied"
+    assert json.loads(attrs(blocked)[Attr.INPUT_VALUE]) == CANCEL[1]
+    assert attrs(blocked)[Attr.OUTPUT_VALUE] == runtime.tool_results[-1][1]
+    assert attrs(blocked)[Attr.OUTPUT_MIME_TYPE] == "application/json"

@@ -1,10 +1,10 @@
 """Manual model-call spans through the Agents SDK ``RunHooks`` contract.
 
 SDK tracing stays disabled. ``on_llm_start`` opens a detached ``llm.<agent>`` CLIENT span
-under the current agent span; ``on_llm_end`` closes it with token counts. The SDK skips
-``on_llm_end`` when the model request raises, so ``ModelTelemetry.observe`` closes any span
-left open as ERROR with only a sanitized exception class. Prompts, instructions, input
-items and model output are never read.
+under the current agent span with the system prompt and input items as ``input.value``;
+``on_llm_end`` closes it with the model output items as ``output.value`` and token counts.
+The SDK skips ``on_llm_end`` when the model request raises, so ``ModelTelemetry.observe``
+closes any span left open as ERROR with only a sanitized exception class.
 """
 
 import logging
@@ -25,7 +25,10 @@ from support_ops.observability.attributes import (
 from support_ops.observability.redaction import safe_error_type
 from support_ops.observability.tracing import (
     Span,
+    input_payload,
     mark_error,
+    output_payload,
+    record,
     set_attributes,
     start_detached_span,
     tracing_active,
@@ -57,7 +60,7 @@ class ModelCallHooks(RunHooks[Any]):
         try:
             self.close_open(LLM_CALL_INCOMPLETE)
             self.requests_started += 1
-            self._open = start_detached_span(
+            opened = start_detached_span(
                 llm_span_name(self._agent.value),
                 SpanKindLabel.LLM,
                 {
@@ -66,6 +69,11 @@ class ModelCallHooks(RunHooks[Any]):
                     Attr.LLM_MODEL_NAME: self._model_name or None,
                     Attr.LLM_REQUEST_INDEX: self.requests_started,
                 },
+            )
+            self._open = opened
+            record(
+                opened,
+                lambda: input_payload({"system_prompt": system_prompt, "input": input_items}),
             )
         except Exception:
             _logger.debug("support_ops telemetry: llm start hook skipped")
@@ -77,6 +85,7 @@ class ModelCallHooks(RunHooks[Any]):
         if current is None:
             return
         try:
+            record(current, lambda: output_payload(list(response.output)))
             usage = response.usage
             if usage.total_tokens > 0:
                 set_attributes(

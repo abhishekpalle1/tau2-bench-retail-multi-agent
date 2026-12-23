@@ -22,12 +22,20 @@ from support_ops.agents.runtime import AgentRuntime
 from support_ops.observability.attributes import (
     Attr,
     EventName,
+    MimeType,
     SpanKindLabel,
     SpanName,
     agent_span_name,
 )
 from support_ops.observability.redaction import safe_error_type
-from support_ops.observability.tracing import add_event, mark_exception, record, span
+from support_ops.observability.tracing import (
+    add_event,
+    input_payload,
+    mark_exception,
+    output_payload,
+    record,
+    span,
+)
 from support_ops.tau2.confirmation import describe
 from support_ops.tau2.context import Tau2RetailContext
 from support_ops.tau2.policy_index import PolicyIndex, render_results
@@ -96,6 +104,7 @@ class SupportOrchestrator:
         self.turns += 1
         stats = _TurnStats()
         with span(SpanName.TURN, SpanKindLabel.CHAIN, {Attr.TURN_INDEX: self.turns}) as root:
+            record(root, lambda: input_payload(text, MimeType.TEXT))
             self.transcript.append(("user", text))
             if self.context.escalated:
                 reply, outcome = TRANSFER_MESSAGE, "escalated"
@@ -107,6 +116,7 @@ class SupportOrchestrator:
                 elif outcome == "confirmation_requested":
                     add_event(root, EventName.MUTATION_STAGED)
             self.transcript.append(("assistant", reply))
+            record(root, lambda: output_payload(reply, MimeType.TEXT))
             record(
                 root,
                 lambda: {
@@ -146,12 +156,14 @@ class SupportOrchestrator:
         brief = self._supervisor_brief(reports, step)
         name = AgentName.SUPERVISOR.value
         with span(agent_span_name(name), SpanKindLabel.AGENT, {Attr.AGENT: name}) as current:
+            record(current, lambda: input_payload(brief, MimeType.TEXT))
             try:
                 decision = await self.runtime.decide(brief)
             except Exception as exc:
                 mark_exception(current, exc)
                 _logger.warning("Supervisor step failed: %s", safe_error_type(exc))
                 return None
+            record(current, lambda: output_payload(decision))
             record(
                 current,
                 lambda: {
@@ -180,6 +192,7 @@ class SupportOrchestrator:
         with span(
             agent_span_name(agent.value), SpanKindLabel.AGENT, {Attr.AGENT: agent.value}
         ) as current:
+            record(current, lambda: input_payload(brief, MimeType.TEXT))
             try:
                 text = await self.runtime.run_specialist(definition, brief, invoke)
                 status = "completed"
@@ -187,6 +200,7 @@ class SupportOrchestrator:
                 mark_exception(current, exc)
                 _logger.warning("Specialist %s failed: %s", agent.value, safe_error_type(exc))
                 text, status = "The specialist failed before reporting.", "failed"
+            record(current, lambda: output_payload(text, MimeType.TEXT))
             record(
                 current,
                 lambda: {Attr.AGENT_STATUS: status, Attr.AGENT_TOOL_CALLS: len(activation.records)},
@@ -196,9 +210,13 @@ class SupportOrchestrator:
     async def _execute(self, admission: Admission) -> tuple[str, bool]:
         if admission.spec.execution is ToolExecution.LOCAL:
             with span(SpanName.POLICY_SEARCH, SpanKindLabel.RETRIEVER) as current:
-                results = self.policy_index.search(str(admission.arguments["query"]))
+                query = str(admission.arguments["query"])
+                record(current, lambda: input_payload(query, MimeType.TEXT))
+                results = self.policy_index.search(query)
+                rendered = render_results(results)
+                record(current, lambda: output_payload(rendered))
                 record(current, lambda: {Attr.POLICY_RESULT_COUNT: len(results)})
-            return render_results(results), False
+            return rendered, False
         return await self.gateway.execute(admission.spec.name.value, admission.arguments)
 
     # --- code-built briefs -------------------------------------------------------------

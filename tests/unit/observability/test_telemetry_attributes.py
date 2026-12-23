@@ -1,4 +1,5 @@
 from support_ops.observability.attributes import (
+    PAYLOAD_ATTRS,
     Attr,
     ResourceAttr,
     SpanName,
@@ -7,7 +8,8 @@ from support_ops.observability.attributes import (
     tool_span_name,
 )
 
-# Fragments that would indicate content, identifiers, money or secrets in a key name.
+# Label keys must not look like content, identifiers, money or secrets. Full payloads go
+# only through the OpenInference ``input.value`` / ``output.value`` keys.
 _FORBIDDEN_KEY_FRAGMENTS = (
     "call_id",
     "customer_id",
@@ -35,10 +37,12 @@ _FORBIDDEN_KEY_FRAGMENTS = (
 )
 
 
-def test_attribute_keys_are_unique_and_privacy_safe() -> None:
+def test_label_attribute_keys_are_unique_and_never_carry_content() -> None:
     keys = [member.value for member in Attr] + [member.value for member in ResourceAttr]
     assert len(keys) == len(set(keys))
-    for key in keys:
+    payload_keys = {member.value for member in PAYLOAD_ATTRS}
+    assert payload_keys == {"input.value", "output.value"}
+    for key in set(keys) - payload_keys:
         assert not any(fragment in key for fragment in _FORBIDDEN_KEY_FRAGMENTS), key
 
 

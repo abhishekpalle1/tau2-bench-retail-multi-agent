@@ -23,7 +23,9 @@ Read both before any task. If a request conflicts with architecture.md, stop and
   endpoint. Do not hard-code `gpt-*` models.
 - Do not add LiteLLM as a direct dependency (τ²-bench brings it for its user simulator).
 - Never commit secrets; read them from environment variables.
-- Telemetry never exports message text, tool arguments/results, or user/order/payment IDs.
+- Telemetry exports full synthetic τ² payloads as OpenInference `input.value` /
+  `output.value` when tracing is enabled; it never exports secrets, OTLP headers or
+  exception messages. All other attributes stay short labels from the closed `Attr` enum.
 
 ## Environment
 - No Docker locally. Do not create docker-compose.yml or use testcontainers.

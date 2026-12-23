@@ -5,7 +5,8 @@ Tracing answers one debugging question:
 > What happened during this τ²-bench user turn, which agents ran, where was time spent, which
 > tools were admitted, refused or executed, and why?
 
-Telemetry is **derived, optional, non-authoritative, safe to lose and privacy-restricted**. The
+Telemetry is **derived, optional, non-authoritative and safe to lose**. When enabled, it
+captures the full synthetic τ² retail payloads (see [Payloads](#payloads)). The
 authoritative records are τ²'s own simulation results (messages, tool calls, final database hash
 and reward) plus the in-process `ToolCallRecord`s. No production code reads exported telemetry to
 make a decision, and tracing failures never change an agent reply or a tool call.
@@ -23,14 +24,19 @@ make a decision, and tracing failures never change an agent reply or a tool call
 | Provider lifecycle | A private `TracerProvider` owned by `observability/tracing.py`; the global `trace.set_tracer_provider` is never called |
 | Session | `python -m support_ops.tau2 run ...` wraps τ²'s CLI in `tracing_session(settings)`, which configures and flushes the provider |
 
-When `TRACING_ENABLED=false` (the default) every span helper is a no-op. Unit and offline tests
-run without Phoenix.
+The code default is `TRACING_ENABLED=false`, under which every span helper is a no-op. The
+[.env.example](../.env.example) template sets `TRACING_ENABLED=true`, so with a `.env` created
+from it every local `make tau2-run` / `python -m support_ops.tau2 run` writes τ²'s
+`results.json` and exports the run's traces to Phoenix at the same time. Unit and offline
+tests never read `.env` values (they build `Settings(_env_file=None)` and clear the tracing
+variables), and only the CLI `run` path opens a tracing session, so `make check` and CI make
+no OTLP exports and run without Phoenix.
 
 ## Configuration
 
 | Variable | Default | Notes |
 |---|---|---|
-| `TRACING_ENABLED` | `false` | Master switch |
+| `TRACING_ENABLED` | `false` | Master switch. `.env.example` sets `true` for local runs |
 | `TRACING_EXPORTER` | `otlp_http` | `otlp_http` or `console` |
 | `TRACING_SAMPLE_RATIO` | `1.0` | Parent-based ratio sampler, `0.0`–`1.0` |
 | `OTEL_SERVICE_NAME` | `support-ops` | `service.name` resource attribute |
@@ -57,9 +63,14 @@ uncapped `uvx` install fails at startup with an `ImportError`.
 # Terminal 2: check that the pinned Phoenix answers on 127.0.0.1:6006
 .\tasks.ps1 observability-smoke
 
-# Then trace one τ² task (TRACING_ENABLED=true in .env or the shell)
+# Then run one τ² task: with TRACING_ENABLED=true in .env, this writes results.json
+# and sends the run's traces to Phoenix
 .\tasks.ps1 tau2-run --task-ids 0
 ```
+
+On macOS/Linux, run `make observability-start`, `make observability-smoke` and
+`make tau2-run ARGS="--task-ids 0"`. To skip tracing for one run, override the file
+from the shell: `TRACING_ENABLED=false` (PowerShell: `$env:TRACING_ENABLED = "false"`).
 
 `observability-start` sets, for the Phoenix process only:
 
@@ -149,18 +160,39 @@ Every exported key is a member of `Attr` / `ResourceAttr` in `observability/attr
   `support.tool.error_code`, `support.tool.rejected_arg_fields`
   (schema field names only) and `support.tool.rejected_arg_unknown_count`.
 - **Policy retrieval (`policy.search`):** `support.policy.result_count`.
+- **Payloads (every span above):** `input.value`, `input.mime_type`, `output.value`,
+  `output.mime_type` (see below).
 
-## Privacy
+## Payloads
 
-Never exported (span names, attributes, events, status descriptions, resources or telemetry
-logs): customer and assistant messages, prompts, instructions, task briefs, model input/output,
-policy query text, raw tool arguments and results, user IDs, names, emails, zip codes, addresses,
-order IDs, item IDs, payment method IDs, amounts, provider tool-call IDs, the confirmation
-summary, exception messages, stack traces, API keys and OTLP header values. Strings are capped at
-128 characters and sequences at 10 items; span attribute/event/link limits are bounded.
+Phoenix shows each span's **Input** and **Output** tabs from the OpenInference
+`input.value` / `output.value` attributes. They are always set when tracing is enabled;
+there is no extra opt-in flag. This repository runs on τ²'s synthetic retail dataset, so the
+full text is captured for debugging and error analysis:
 
-Sentinel tests (`tests/unit/observability/`, `tests/unit/orchestration/test_orchestrator_loop.py`)
-fail if such values appear in exported spans.
+| Span | `input.value` | `output.value` |
+|---|---|---|
+| `tau2.turn` | The user message (`text/plain`) | The reply sent back to τ²: Supervisor message, code-rendered confirmation prompt, transfer or fallback text (`text/plain`) |
+| `agent.supervisor` | The code-built Supervisor brief (`text/plain`) | The structured `SupervisorDecision` (`application/json`) |
+| `agent.<specialist>` | The code-built specialist brief (`text/plain`) | The specialist's report (`text/plain`) |
+| `llm.<agent>` | `{"system_prompt": ..., "input": [...]}` as sent to the model (`application/json`) | The model's output items (`application/json`) |
+| `tool.<name>` | The raw arguments the model emitted (`application/json`, or `text/plain` if not valid JSON) | The text returned to the agent: τ²'s result, a withheld-result error, or the deterministic `ToolRegistry.admit` refusal such as `confirmation_required` (`application/json` or `text/plain`) |
+| `policy.search` | The query (`text/plain`) | The rendered matching sections (`application/json`) |
+
+A tool call that raises (the τ² executor itself failed) has no `output.value`; it is marked
+ERROR with `error.type` only. Payload strings are kept whole up to 131,072 characters
+(`MAX_PAYLOAD_LENGTH`), then end in `…[truncated]`.
+
+Payloads follow the OTLP endpoint. The default endpoint is local Phoenix on `127.0.0.1`;
+pointing `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` at a remote collector sends them there too.
+
+## What is never exported
+
+API keys, OTLP header values, exception messages and stack traces never appear in span names,
+attributes, events, status descriptions, resources or telemetry logs. Every attribute other
+than the four payload keys is a label from the closed `Attr` enum, capped at 128 characters
+and 10 sequence items; span attribute/event/link limits are bounded. Tests in
+`tests/unit/observability/` fail if an exception message or header value is exported.
 
 ## Phoenix queries
 

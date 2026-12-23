@@ -1,7 +1,8 @@
-"""Pure mappers from application records to closed, privacy-safe telemetry attributes.
+"""Pure mappers from application records to closed, short telemetry label attributes.
 
-Records stay authoritative; these functions only derive enums, counts and flags. No
-arguments, results, message text or customer/order/payment/item identifiers are mapped.
+Records stay authoritative; these functions only derive enums, counts and flags. Full
+payloads (arguments, results, messages) are attached separately as OpenInference
+``input.value`` / ``output.value`` by the span owners, never by these mappers.
 """
 
 from support_ops.observability.attributes import Attr
